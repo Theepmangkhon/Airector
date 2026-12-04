@@ -1,0 +1,50 @@
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { StudioProvider } from './context/StudioContext'
+import Navbar from './components/Navbar'
+import UnlockModal from './components/UnlockModal'
+import FeedbackModal from './components/FeedbackModal'
+import HomePage from './pages/HomePage'
+import LoginPage from './pages/LoginPage'
+import RegisterPage from './pages/RegisterPage'
+import CreateStudioPage from './pages/CreateStudioPage'
+import ApprovalPage from './pages/ApprovalPage'
+import GenerationStatusPage from './pages/GenerationStatusPage'
+import VideoPlayerPage from './pages/VideoPlayerPage'
+import MyCollectionPage from './pages/MyCollectionPage'
+import PlansPage from './pages/PlansPage'
+import BillingHistoryPage from './pages/BillingHistoryPage'
+import PaymentMethodsPage from './pages/PaymentMethodsPage'
+import LinkCardPage from './pages/LinkCardPage'
+import AccountSettingsPage from './pages/AccountSettingsPage'
+
+export default function App() {
+  return (
+    <StudioProvider>
+      <div className="min-h-screen bg-studio-bg text-studio-text flex flex-col">
+        <Navbar />
+        <main className="flex-1">
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="/create" element={<Navigate to="/create/text-to-video" replace />} />
+            <Route path="/create/approval" element={<ApprovalPage />} />
+            <Route path="/create/status" element={<GenerationStatusPage />} />
+            <Route path="/create/status/:id" element={<GenerationStatusPage />} />
+            <Route path="/create/:mode" element={<CreateStudioPage />} />
+            <Route path="/collection" element={<MyCollectionPage />} />
+            <Route path="/player/:id" element={<VideoPlayerPage />} />
+            <Route path="/plans" element={<PlansPage />} />
+            <Route path="/billing/history" element={<BillingHistoryPage />} />
+            <Route path="/billing/payment-methods" element={<PaymentMethodsPage />} />
+            <Route path="/billing/link-card" element={<LinkCardPage />} />
+            <Route path="/settings" element={<AccountSettingsPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </main>
+        <UnlockModal />
+        <FeedbackModal />
+      </div>
+    </StudioProvider>
+  )
+}
