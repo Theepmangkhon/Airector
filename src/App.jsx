@@ -1,4 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
+import { useEffect } from "react";
+import { testConnection } from "./lib/testConnection";
 import { StudioProvider } from './context/StudioContext'
 import Navbar from './components/Navbar'
 import UnlockModal from './components/UnlockModal'
@@ -18,6 +20,10 @@ import LinkCardPage from './pages/LinkCardPage'
 import AccountSettingsPage from './pages/AccountSettingsPage'
 
 export default function App() {
+  useEffect(() => {
+    
+    testConnection();
+  }, []);
   return (
     <StudioProvider>
       <div className="min-h-screen bg-studio-bg text-studio-text flex flex-col">
@@ -47,4 +53,5 @@ export default function App() {
       </div>
     </StudioProvider>
   )
+  
 }

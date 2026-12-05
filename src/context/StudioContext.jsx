@@ -99,7 +99,7 @@ export function StudioProvider({ children }) {
     flashSeed:
       'A tiny brass clockwork robot discovers a forgotten star-map inside an attic workshop and builds a paper-wing glider to reach the floating lighthouse.',
   })
-
+  const [generatedStory, setGeneratedStory] = useState(null)
   const [unlockModal, setUnlockModal] = useState({ open: false, film: null })
   const [feedbackModal, setFeedbackModal] = useState({
     open: false,
@@ -331,6 +331,8 @@ export function StudioProvider({ children }) {
         setConnectedAccounts,
         draftProject,
         createOrUpdateDraftProject,
+        generatedStory,
+        setGeneratedStory,
         launchProductionFromDraft,
         approveFilm,
         unlockModal,

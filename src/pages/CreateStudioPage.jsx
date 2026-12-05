@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ArrowRight, ChevronDown, Shuffle, Upload, Zap } from 'lucide-react'
 import { FLASH_SURPRISE_SEEDS } from '../data/airectorData'
 import { useStudio } from '../context/StudioContext'
-
+import { generateStory } from '../services/storyApi'
 const MODEL_CATEGORIES = ['3D Cartoon', 'Niji Style', 'Cinematic Style', '2D Cartoon', 'Other']
 const FLASH_STYLES = ['3D Cartoon', 'Niji Style', 'Cinematic Style', '2D Cartoon']
 const FLASH_GENRES = ['Sci-Fi Adventure', 'Mystery Noir', 'Heartwarming', 'Action']
@@ -15,7 +15,13 @@ export default function CreateStudioPage() {
   const { mode } = useParams()
   const navigate = useNavigate()
   const fileInputRef = useRef(null)
-  const { draftProject, createOrUpdateDraftProject, t } = useStudio()
+  const {
+    draftProject,
+    createOrUpdateDraftProject,
+    generatedStory,
+    setGeneratedStory,
+    t
+  } = useStudio()
 
   const activeTab =
     mode === 'image-to-video'
@@ -32,7 +38,8 @@ export default function CreateStudioPage() {
   )
   const [sortBy, setSortBy] = useState('Latest')
   const [surpriseIdx, setSurpriseIdx] = useState(0)
-
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [generationError, setGenerationError] = useState('')
   const switchTab = (tab) => {
     createOrUpdateDraftProject({ mode: tab })
     if (tab === 'Text to Video') navigate('/create/text-to-video')
@@ -53,9 +60,61 @@ export default function CreateStudioPage() {
     createOrUpdateDraftProject({ flashSeed: FLASH_SURPRISE_SEEDS[nextIdx] })
   }
 
-  const handleGenerate = () => {
-    createOrUpdateDraftProject({ mode: activeTab })
-    navigate('/create/approval')
+  const handleGenerate = async () => {
+    try {
+      // 1. เริ่มสถานะกำลังสร้าง
+      setIsGenerating(true)
+      setGenerationError('')
+
+      // 2. บันทึกโหมดการสร้าง
+      createOrUpdateDraftProject({ mode: activeTab })
+
+      // 3. เตรียม Keywords
+      const keywords = [
+        ...draftProject.keywords
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean),
+
+        ...(activeTab === 'Flash Generate'
+          ? [draftProject.flashGenre]
+          : [])
+      ].filter(Boolean)
+
+      // 4. เลือก Prompt ตามโหมด
+      const prompt = activeTab === 'Flash Generate'
+        ? draftProject.flashSeed
+        : draftProject.story
+
+      // 5. เตรียมข้อมูลส่งไป Backend
+      const payload = {
+        keywords: keywords.length > 0 ? keywords : ['Drama'],
+        main_character: {
+          description: draftProject.mainCharacter
+        },
+        prompt: prompt || 'Create an interesting short film story.',
+        negative_prompt: draftProject.negativePrompt || ''
+      }
+
+      // 6. เรียก Gemini API
+      const result = await generateStory(payload)
+
+      // 7. เก็บผลลัพธ์จาก AI ใน Context
+      setGeneratedStory(result)
+
+      // 8. ไปหน้า Approval เมื่อสำเร็จ
+      navigate('/create/approval')
+
+    } catch (error) {
+      console.error('Story Generation Error:', error)
+
+      setGenerationError(
+        error.message || 'Unable to generate story. Please try again.'
+      )
+
+    } finally {
+      setIsGenerating(false)
+    }
   }
 
   const headerMeta = {
@@ -418,10 +477,15 @@ export default function CreateStudioPage() {
 
               <div className="flex flex-wrap items-center justify-between gap-3 px-1">
                 <span className="text-xs text-studio-muted">{t('create.readyNext')}</span>
-                <button type="button" onClick={handleGenerate} className="studio-btn-primary px-5">
-                  {t('create.generateNow')}
+                <button type="button" onClick={handleGenerate}disabled={isGenerating} className="studio-btn-primary px-5">
+                  {isGenerating ? 'Generating...' : 'Generate'}
                   <ArrowRight className="w-4 h-4" />
                 </button>
+                {generationError && (
+                  <p className="text-xs text-red-400 mt-2">
+                    {generationError}
+                  </p>
+                )}
               </div>
 
               <div className="studio-card p-5">
@@ -505,10 +569,15 @@ export default function CreateStudioPage() {
 
               <div className="flex flex-wrap items-center justify-between gap-3 px-1">
                 <span className="text-xs text-studio-muted">{t('create.animateHint')}</span>
-                <button type="button" onClick={handleGenerate} className="studio-btn-primary px-5">
-                  {t('create.generateNow')}
+                <button type="button" onClick={handleGenerate}disabled={isGenerating} className="studio-btn-primary px-5">
+                  {isGenerating ? 'Generating...' : 'Generate'}
                   <ArrowRight className="w-4 h-4" />
                 </button>
+                {generationError && (
+                  <p className="text-xs text-red-400 mt-2">
+                    {generationError}
+                  </p>
+                )}
               </div>
 
               <div className="studio-card p-5">
@@ -577,10 +646,15 @@ export default function CreateStudioPage() {
 
               <div className="flex flex-wrap items-center justify-between gap-3 px-1">
                 <span className="text-xs text-studio-muted">{t('create.estDraftTime')}</span>
-                <button type="button" onClick={handleGenerate} className="studio-btn-primary px-5">
+                <button type="button" onClick={handleGenerate}disabled={isGenerating} className="studio-btn-primary px-5">
                   <Zap className="w-4 h-4 fill-current" />
-                  {t('create.generateInFlash')}
+                  {isGenerating ? 'Generating...' : 'Generate'}
                 </button>
+                {generationError && (
+                  <p className="text-xs text-red-400 mt-2">
+                    {generationError}
+                  </p>
+                )}
               </div>
 
               <div className="studio-card p-5">
