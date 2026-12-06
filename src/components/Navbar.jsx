@@ -41,7 +41,7 @@ export default function Navbar() {
             <span className="w-8 h-8 rounded-lg bg-studio-orange flex items-center justify-center text-[#090C14] shadow-sm group-hover:bg-studio-orangeHover transition-colors">
               <Clapperboard className="w-[18px] h-[18px] stroke-[2.2]" />
             </span>
-            <span className="text-[17px] font-bold tracking-tight text-studio-text">Airector</span>
+            <span className="text-[17px] font-bold tracking-tight text-studio-text">KuY Ai</span>
           </Link>
 
           <nav className="flex items-center gap-5 sm:gap-6 text-[13px] font-medium">
