@@ -16,16 +16,42 @@ const PREVIEW_THUMBS = [
 ]
 
 export default function LoginPage() {
-  const { login, openFeedback, t } = useStudio()
+  const { login, openFeedback, signInWithProvider, t } = useStudio()
   const navigate = useNavigate()
-  const [email, setEmail] = useState('narin.k@airector.studio')
-  const [password, setPassword] = useState('••••••••••••')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
-    login(email)
-    navigate('/')
+    setError('')
+    setNotice('')
+    setLoading(true)
+    try {
+      await login(email, password)
+      navigate('/', { replace: true })
+    } catch (err) {
+      setError(err.message || 'Unable to sign in. Please check your details.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleResetPassword = () => {
+    openFeedback(
+      t('auth.resetTitle'),
+      t('auth.resetMsg', { email }),
+      t('auth.accountRecovery')
+    )
+  }
+
+  const handleProviderLogin = async (provider) => {
+    setError('')
+    try { await signInWithProvider(provider) }
+    catch (err) { setError(err.message || `Unable to sign in with ${provider}.`) }
   }
 
   return (
@@ -59,13 +85,7 @@ export default function LoginPage() {
                 </label>
                 <button
                   type="button"
-                  onClick={() =>
-                    openFeedback(
-                      t('auth.resetTitle'),
-                      t('auth.resetMsg', { email }),
-                      t('auth.accountRecovery')
-                    )
-                  }
+                  onClick={handleResetPassword}
                   className="text-xs font-medium text-studio-orange hover:underline"
                 >
                   {t('auth.forgotPassword')}
@@ -89,8 +109,10 @@ export default function LoginPage() {
               </div>
             </div>
 
-            <button type="submit" className="studio-btn-primary w-full py-3 mt-1">
-              {t('auth.signInBtn')}
+            {error && <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">{error}</p>}
+            {notice && <p role="status" className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">{notice}</p>}
+            <button type="submit" disabled={loading} className="studio-btn-primary w-full py-3 mt-1 disabled:opacity-60">
+              {loading ? 'Signing in…' : t('auth.signInBtn')}
             </button>
 
             <div className="relative flex items-center justify-center py-2">
@@ -104,10 +126,7 @@ export default function LoginPage() {
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => {
-                  login(email)
-                  navigate('/')
-                }}
+                onClick={() => handleProviderLogin('google')}
                 className="studio-btn-secondary py-2.5 text-xs"
               >
                 <Globe className="w-3.5 h-3.5" />
@@ -115,10 +134,7 @@ export default function LoginPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  login(email)
-                  navigate('/')
-                }}
+                onClick={() => handleProviderLogin('facebook')}
                 className="studio-btn-secondary py-2.5 text-xs"
               >
                 <Globe className="w-3.5 h-3.5" />

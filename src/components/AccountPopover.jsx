@@ -19,10 +19,14 @@ export default function AccountPopover({ onClose }) {
     navigate(path)
   }
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     onClose()
-    logout()
-    navigate('/login')
+    try {
+      await logout()
+      navigate('/login', { replace: true })
+    } catch (error) {
+      console.error('Sign out failed:', error.message)
+    }
   }
 
   return (

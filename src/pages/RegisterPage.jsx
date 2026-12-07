@@ -4,7 +4,7 @@ import { Globe } from 'lucide-react'
 import { useStudio } from '../context/StudioContext'
 
 export default function RegisterPage() {
-  const { register, openFeedback, t } = useStudio()
+  const { register, signInWithProvider, t } = useStudio()
   const navigate = useNavigate()
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -13,6 +13,9 @@ export default function RegisterPage() {
   const [agreed, setAgreed] = useState(false)
   const [showPass, setShowPass] = useState(false)
   const [showConfirm, setShowConfirm] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
   const styleGallery = [
     { label: t('auth.styles.characterStudy'), image: '/images/neon-rain-detective.png' },
@@ -23,26 +26,29 @@ export default function RegisterPage() {
     { label: t('auth.styles.nijiStyle'), image: '/images/sakura-bridge.png' },
   ]
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
-    if (password !== confirm) {
-      openFeedback(
-        t('auth.passwordMismatchTitle'),
-        t('auth.passwordMismatchMsg'),
-        t('auth.validationKicker')
-      )
-      return
+    setError('')
+    setNotice('')
+    if (password !== confirm) { setError(t('auth.passwordMismatchMsg')); return }
+    if (password.length < 8) { setError('Password must be at least 8 characters.'); return }
+    if (!agreed) { setError(t('auth.acceptTermsMsg')); return }
+    setLoading(true)
+    try {
+      const data = await register(name, email, password)
+      if (data.session) navigate('/', { replace: true })
+      else setNotice('Account created. Please check your email to confirm your account before signing in.')
+    } catch (err) {
+      setError(err.message || 'Unable to create your account.')
+    } finally {
+      setLoading(false)
     }
-    if (!agreed) {
-      openFeedback(
-        t('auth.acceptTermsTitle'),
-        t('auth.acceptTermsMsg'),
-        t('auth.validationKicker')
-      )
-      return
-    }
-    register(name || 'Narin K.', email || 'narin.k@airector.studio')
-    navigate('/')
+  }
+
+  const handleProviderRegister = async (provider) => {
+    setError('')
+    try { await signInWithProvider(provider) }
+    catch (err) { setError(err.message || `Unable to continue with ${provider}.`) }
   }
 
   return (
@@ -65,6 +71,7 @@ export default function RegisterPage() {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={t('auth.yourNamePlaceholder')}
+                required
                 className="studio-input"
               />
             </div>
@@ -78,6 +85,7 @@ export default function RegisterPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
+                required
                 className="studio-input"
               />
             </div>
@@ -92,6 +100,8 @@ export default function RegisterPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={t('auth.enterPasswordPlaceholder')}
+                  minLength={8}
+                  required
                   className="studio-input pr-14"
                 />
                 <button
@@ -114,6 +124,7 @@ export default function RegisterPage() {
                   value={confirm}
                   onChange={(e) => setConfirm(e.target.value)}
                   placeholder={t('auth.reenterPasswordPlaceholder')}
+                  required
                   className="studio-input pr-14"
                 />
                 <button
@@ -136,8 +147,10 @@ export default function RegisterPage() {
               {t('auth.agreeTerms')}
             </label>
 
-            <button type="submit" className="studio-btn-primary w-full py-3">
-              {t('auth.createAccountBtn')}
+            {error && <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">{error}</p>}
+            {notice && <p role="status" className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">{notice}</p>}
+            <button type="submit" disabled={loading} className="studio-btn-primary w-full py-3 disabled:opacity-60">
+              {loading ? 'Creating account…' : t('auth.createAccountBtn')}
             </button>
 
             <div className="relative flex items-center justify-center py-1.5">
@@ -151,10 +164,7 @@ export default function RegisterPage() {
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => {
-                  register(name || 'Narin K.', email || 'narin.k@airector.studio')
-                  navigate('/')
-                }}
+                onClick={() => handleProviderRegister('google')}
                 className="studio-btn-secondary py-2.5 text-xs"
               >
                 <Globe className="w-3.5 h-3.5" />
@@ -162,10 +172,7 @@ export default function RegisterPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  register(name || 'Narin K.', email || 'narin.k@airector.studio')
-                  navigate('/')
-                }}
+                onClick={() => handleProviderRegister('facebook')}
                 className="studio-btn-secondary py-2.5 text-xs"
               >
                 <Globe className="w-3.5 h-3.5" />

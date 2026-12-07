@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { INITIAL_CARDS, INITIAL_FILMS, INITIAL_TRANSACTIONS } from '../data/airectorData'
 import { createTranslator } from '../i18n/translations'
+import { supabase } from '../lib/supabase'
 
 const StudioContext = createContext(null)
 
@@ -50,17 +51,58 @@ export function StudioProvider({ children }) {
 
   const t = useMemo(() => createTranslator(lang), [lang])
   const [user, setUser] = useState({
-    name: 'Narin K.',
-    quickMenuName: 'Somchai Jaidee',
-    email: 'narin.k@airector.studio',
-    quickMenuEmail: 'creator@airector.studio',
-    initials: 'NK',
-    plan: 'Plus',
-    tokens: 1450,
-    quotaRemaining: '12 : 35 : 42',
-    quotaProgress: 68,
-    isAuthenticated: true,
+    name: '',
+    quickMenuName: '',
+    email: '',
+    quickMenuEmail: '',
+    initials: 'DR',
+    plan: 'Free',
+    tokens: 0,
+    quotaRemaining: '—',
+    quotaProgress: 0,
+    isAuthenticated: false,
   })
+  const [authLoading, setAuthLoading] = useState(true)
+
+  const applyAuthUser = (authUser) => {
+    if (!authUser) {
+      setUser((prev) => ({ ...prev, name: '', quickMenuName: '', email: '', quickMenuEmail: '', initials: 'DR', plan: 'Free', tokens: 0, isAuthenticated: false }))
+      return
+    }
+    const email = authUser.email || ''
+    const name = authUser.user_metadata?.full_name || authUser.user_metadata?.name || email.split('@')[0] || 'Director'
+    const initials = name.split(/\s+/).filter(Boolean).map((part) => part[0]).join('').slice(0, 2).toUpperCase() || 'DR'
+    setUser((prev) => ({
+      ...prev,
+      name,
+      quickMenuName: name,
+      email,
+      quickMenuEmail: email,
+      initials,
+      isAuthenticated: true,
+    }))
+  }
+
+  useEffect(() => {
+    let mounted = true
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!mounted) return
+      if (error) console.error('Unable to restore Supabase session:', error.message)
+      applyAuthUser(data?.session?.user ?? null)
+      setAuthLoading(false)
+    })
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!mounted) return
+      applyAuthUser(session?.user ?? null)
+      setAuthLoading(false)
+    })
+
+    return () => {
+      mounted = false
+      subscription.unsubscribe()
+    }
+  }, [])
 
   const [films, setFilms] = useState(INITIAL_FILMS)
   const [transactions, setTransactions] = useState(INITIAL_TRANSACTIONS)
@@ -221,35 +263,42 @@ export function StudioProvider({ children }) {
     setCards((prev) => prev.filter((c) => c.id !== cardId))
   }
 
-  const login = (email) => {
-    setUser((prev) => ({
-      ...prev,
-      email: email || prev.email,
-      isAuthenticated: true,
-    }))
+  const login = async (email, password) => {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    })
+    if (error) throw error
+    applyAuthUser(data.user)
+    return data
   }
 
-  const register = (name, email) => {
-    const trimmed = (name || 'Director').trim()
-    const initials = trimmed
-      .split(/\s+/)
-      .map((s) => s[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase()
-    setUser((prev) => ({
-      ...prev,
-      name: trimmed,
-      quickMenuName: trimmed,
-      email: email || prev.email,
-      quickMenuEmail: email || prev.quickMenuEmail,
-      initials: initials || 'DR',
-      isAuthenticated: true,
-    }))
+  const register = async (name, email, password) => {
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        data: { full_name: name.trim() },
+        emailRedirectTo: `${window.location.origin}/login`,
+      },
+    })
+    if (error) throw error
+    if (data.session?.user) applyAuthUser(data.session.user)
+    return data
   }
 
-  const logout = () => {
-    setUser((prev) => ({ ...prev, isAuthenticated: false }))
+  const logout = async () => {
+    const { error } = await supabase.auth.signOut()
+    if (error) throw error
+    applyAuthUser(null)
+  }
+
+  const signInWithProvider = async (provider) => {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: `${window.location.origin}/` },
+    })
+    if (error) throw error
   }
 
   const createOrUpdateDraftProject = (overrides = {}) => {
@@ -319,6 +368,7 @@ export function StudioProvider({ children }) {
         t,
         user,
         setUser,
+        authLoading,
         films,
         setFilms,
         transactions,
@@ -350,6 +400,7 @@ export function StudioProvider({ children }) {
         login,
         register,
         logout,
+        signInWithProvider,
       }}
     >
       {children}

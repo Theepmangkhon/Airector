@@ -1,11 +1,9 @@
-
 import { createClient } from "@supabase/supabase-js";
 
+// Supabase publishable/anon key is intended for browser use. Never put service_role here.
 // Get environment variables
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-console.log("Supabase URL exists:", !!supabaseUrl);
-console.log("Supabase Key exists:", !!supabaseKey);
 
 // Validate configuration
 if (!supabaseUrl || !supabaseKey) {
