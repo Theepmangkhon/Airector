@@ -1,9 +1,103 @@
-
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react'
+import { ArrowRight, CheckCircle2, ImagePlus, RefreshCw, Sparkles } from 'lucide-react'
 import { INITIAL_FILMS } from '../data/airectorData'
 import { useStudio } from '../context/StudioContext'
+import ActStoryboardCard from '../components/ActStoryboardCard'
+import ImageLightboxModal from '../components/ImageLightboxModal'
+import { getActImageJob, getProjectActImages, requestActImage } from '../services/storyApi'
+
+function inferMoodFromText(text, actNumber) {
+  const lower = (text || '').toLowerCase()
+  if (/(love|sakura|warm|heart|romance|tender)/.test(lower)) return 'Romantic'
+  if (/(chase|ambush|fight|evad|drone|battle|escape|race)/.test(lower)) return 'Action'
+  if (/(encrypt|secret|reveal|twist|erased|shard|mystery|signal)/.test(lower)) return 'Mystery'
+  if (/(dawn|clear|hope|vanished|memory|loss|tears)/.test(lower)) return 'Emotional'
+  if (/(rain|neon|night|dark|obsidian|shadow)/.test(lower)) return 'Dark'
+  return ['Mystery', 'Action', 'Dark', 'Emotional'][Math.min(Math.max(actNumber - 1, 0), 3)]
+}
+
+function extractBulletEvents(text) {
+  return (text || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('•') || line.startsWith('-'))
+    .map((line) => line.replace(/^[•-]\s*/, '').trim())
+    .filter(Boolean)
+}
+
+function buildActsFromStory(generatedStory) {
+  if (generatedStory) {
+    const chapters = (generatedStory.chapters || []).map((chapter, idx) => {
+      const text = [
+        chapter.summary,
+        ...(chapter.key_events || []).map((event) => `• ${event}`),
+      ]
+        .filter(Boolean)
+        .join('\n')
+
+      return {
+        actNumber: chapter.chapter_number || idx + 1,
+        label: `Chapter ${chapter.chapter_number}: ${chapter.title}`,
+        title: chapter.title || `Act ${chapter.chapter_number || idx + 1}`,
+        text,
+        keyEvents: chapter.key_events || [],
+        mood: inferMoodFromText(text, chapter.chapter_number || idx + 1),
+        imageUrl: null,
+        assetId: null,
+        jobId: null,
+        generationStatus: 'idle',
+        visualComposition: null,
+        promptUsed: null,
+        errorMessage: null,
+      }
+    })
+
+    const twist = generatedStory.plot_twist_chapter
+    if (twist) {
+      const twistText = [
+        `Setup: ${twist.setup}`,
+        `Revelation: ${twist.revelation}`,
+        `Impact: ${twist.impact}`,
+        `Ending: ${twist.ending}`,
+      ].join('\n\n')
+
+      chapters.push({
+        actNumber: twist.chapter_number || chapters.length + 1,
+        label: `Chapter ${twist.chapter_number}: ${twist.title}`,
+        title: twist.title || 'Plot Twist',
+        text: twistText,
+        keyEvents: [twist.setup, twist.revelation, twist.impact].filter(Boolean),
+        mood: inferMoodFromText(twistText, 4),
+        imageUrl: null,
+        assetId: null,
+        jobId: null,
+        generationStatus: 'idle',
+        visualComposition: null,
+        promptUsed: null,
+        errorMessage: null,
+      })
+    }
+
+    if (chapters.length > 0) return chapters
+  }
+
+  return INITIAL_FILMS[0].acts.map((act, idx) => ({
+    actNumber: idx + 1,
+    label: act.label,
+    title: act.label,
+    text: act.text,
+    keyEvents: [],
+    mood: inferMoodFromText(act.text, idx + 1),
+    imageUrl: null,
+    assetId: null,
+    jobId: null,
+    generationStatus: 'idle',
+    visualComposition: null,
+    promptUsed: null,
+    errorMessage: null,
+  }))
+}
 
 export default function ApprovalPage() {
   const navigate = useNavigate()
@@ -11,71 +105,277 @@ export default function ApprovalPage() {
   const {
     draftProject,
     generatedStory,
+    approvalProjectId,
+    actDraftsByProject,
+    setActDraftsByProject,
     launchProductionFromDraft,
-    t
+    t,
   } = useStudio()
 
   const [plotApproved, setPlotApproved] = useState(true)
   const [castLocked, setCastLocked] = useState(true)
   const [regenerating, setRegenerating] = useState(false)
+  const [lightboxIndex, setLightboxIndex] = useState(null)
 
-  // เริ่มต้นด้วยข้อมูล Demo เพื่อป้องกันหน้าเว็บว่าง
-  const [acts, setActs] = useState(INITIAL_FILMS[0].acts)
+  const pollingTimersRef = useRef({})
+  const isMountedRef = useRef(true)
 
-  // อัปเดต Chapters เมื่อได้รับข้อมูลจาก Gemini
+  // Initialize Acts from saved state or generatedStory / demo fallback
+  const [acts, setActs] = useState(() => {
+    const saved = actDraftsByProject?.[approvalProjectId]
+    if (Array.isArray(saved) && saved.length > 0) {
+      return saved
+    }
+    return buildActsFromStory(generatedStory)
+  })
+
+  // Sync when generatedStory or approvalProjectId changes
   useEffect(() => {
-    if (!generatedStory) return
+    const saved = actDraftsByProject?.[approvalProjectId]
+    if (Array.isArray(saved) && saved.length > 0) {
+      setActs(saved)
+    } else {
+      setActs(buildActsFromStory(generatedStory))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approvalProjectId, generatedStory])
 
-    const chapters = (generatedStory.chapters || []).map((chapter) => ({
-      label: `Chapter ${chapter.chapter_number}: ${chapter.title}`,
-      text: [
-        chapter.summary,
-        ...(chapter.key_events || []).map((event) => `• ${event}`)
-      ]
-        .filter(Boolean)
-        .join('\n')
+  // Persist Acts back into StudioContext (and localStorage)
+  useEffect(() => {
+    setActDraftsByProject((prev) => ({
+      ...prev,
+      [approvalProjectId]: acts,
     }))
+  }, [acts, approvalProjectId, setActDraftsByProject])
 
-    // เพิ่ม Plot Twist Chapter
-    const twist = generatedStory.plot_twist_chapter
+  const clearPollTimer = useCallback((actIndex) => {
+    const timer = pollingTimersRef.current[actIndex]
+    if (timer) {
+      clearTimeout(timer)
+      delete pollingTimersRef.current[actIndex]
+    }
+  }, [])
 
-    if (twist) {
-      chapters.push({
-        label: `Chapter ${twist.chapter_number}: ${twist.title}`,
-        text: [
-          `Setup: ${twist.setup}`,
-          `Revelation: ${twist.revelation}`,
-          `Impact: ${twist.impact}`,
-          `Ending: ${twist.ending}`
-        ].join('\n\n')
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      Object.values(pollingTimersRef.current).forEach((timer) => clearTimeout(timer))
+      pollingTimersRef.current = {}
+    }
+  }, [])
+
+  const applyJobStateToAct = useCallback((actIndex, job) => {
+    if (!isMountedRef.current || !job) return
+    setActs((prev) =>
+      prev.map((act, idx) => {
+        if (idx !== actIndex) return act
+        return {
+          ...act,
+          jobId: job.job_id || act.jobId,
+          generationStatus: job.status,
+          imageUrl: job.image_url !== undefined && job.image_url !== null ? job.image_url : act.imageUrl,
+          assetId: job.asset_id || act.assetId,
+          mood: job.mood || act.mood,
+          visualComposition: job.visual_composition || act.visualComposition,
+          promptUsed: job.prompt_used || act.promptUsed,
+          errorMessage: job.status === 'failed' ? job.error_message || t('approval.genericError') : null,
+        }
       })
+    )
+  }, [t])
+
+  const pollJobStatus = useCallback(
+    (actIndex, jobId) => {
+      clearPollTimer(actIndex)
+
+      const tick = async () => {
+        if (!isMountedRef.current) return
+        try {
+          const job = await getActImageJob(jobId)
+          applyJobStateToAct(actIndex, job)
+
+          if (job.status === 'queued' || job.status === 'processing') {
+            pollingTimersRef.current[actIndex] = setTimeout(tick, 1400)
+          } else {
+            clearPollTimer(actIndex)
+          }
+        } catch (err) {
+          if (!isMountedRef.current) return
+          setActs((prev) =>
+            prev.map((act, idx) =>
+              idx === actIndex
+                ? {
+                    ...act,
+                    generationStatus: 'failed',
+                    errorMessage: err.message || t('approval.genericError'),
+                  }
+                : act
+            )
+          )
+          clearPollTimer(actIndex)
+        }
+      }
+
+      pollingTimersRef.current[actIndex] = setTimeout(tick, 900)
+    },
+    [applyJobStateToAct, clearPollTimer, t]
+  )
+
+  // Hydrate persisted Act illustrations from backend when revisiting Review Plot
+  useEffect(() => {
+    let cancelled = false
+
+    async function hydrateFromBackend() {
+      try {
+        const res = await getProjectActImages(approvalProjectId)
+        if (cancelled || !res?.acts?.length) return
+
+        setActs((prev) =>
+          prev.map((act, idx) => {
+            const match = res.acts.find((item) => item.act_index === idx)
+            if (!match) return act
+            return {
+              ...act,
+              imageUrl: match.image_url || act.imageUrl,
+              assetId: match.asset_id || act.assetId,
+              jobId: match.job_id || act.jobId,
+              generationStatus: match.status || act.generationStatus,
+              mood: match.mood || act.mood,
+              visualComposition: match.visual_composition || act.visualComposition,
+              promptUsed: match.prompt_used || act.promptUsed,
+              errorMessage: match.error_message || null,
+            }
+          })
+        )
+
+        res.acts.forEach((item) => {
+          if ((item.status === 'queued' || item.status === 'processing') && item.job_id) {
+            pollJobStatus(item.act_index, item.job_id)
+          }
+        })
+      } catch {
+        // Backend offline or no persisted acts yet — keep local state intact
+      }
     }
 
-    // ใช้ข้อมูลจาก AI เมื่อมี Chapters
-    if (chapters.length > 0) {
-      setActs(chapters)
+    hydrateFromBackend()
+    return () => {
+      cancelled = true
     }
-  }, [generatedStory])
+  }, [approvalProjectId, pollJobStatus])
 
-  // จำลองการ Regenerate (ยังไม่ได้เชื่อม Gemini)
+  // Build Character Reference list from AI Character Designer
+  const castMembers = useMemo(() => {
+    return INITIAL_FILMS[0].cast.map((member, index) => ({
+      ...member,
+      description:
+        index === 0 && draftProject.mainCharacter
+          ? `${draftProject.mainCharacter}. ${member.description}`
+          : member.description,
+      referenceImageUrl:
+        index === 0 ? '/images/neon-rain-detective.png' : '/images/emerald-sky.png',
+    }))
+  }, [draftProject.mainCharacter])
+
   const handleRegenerate = () => {
     setRegenerating(true)
-
     setTimeout(() => {
       setRegenerating(false)
     }, 450)
   }
 
-  // แก้ไขเนื้อหาแต่ละ Chapter
+  // Edit Act narrative without losing its illustration
   const handleActChange = (idx, newText) => {
+    const parsedEvents = extractBulletEvents(newText)
     setActs((prev) =>
       prev.map((act, i) =>
-        i === idx ? { ...act, text: newText } : act
+        i === idx
+          ? {
+              ...act,
+              text: newText,
+              keyEvents: parsedEvents.length > 0 ? parsedEvents : act.keyEvents,
+            }
+          : act
       )
     )
   }
 
-  // อนุมัติ Story และเริ่ม Production
+  const handleMoodChange = (idx, newMood) => {
+    setActs((prev) =>
+      prev.map((act, i) => (i === idx ? { ...act, mood: newMood } : act))
+    )
+  }
+
+  // Trigger asynchronous illustration generation for one Act
+  const handleGenerateActImage = useCallback(
+    async (actIndex) => {
+      const targetAct = acts[actIndex]
+      if (!targetAct) return
+
+      setActs((prev) =>
+        prev.map((act, idx) =>
+          idx === actIndex
+            ? { ...act, generationStatus: 'queued', errorMessage: null }
+            : act
+        )
+      )
+
+      const previousContext = acts
+        .slice(0, actIndex)
+        .map((prevAct, idx) => `Act ${prevAct.actNumber || idx + 1} (${prevAct.title}): ${prevAct.text.slice(0, 140)}`)
+
+      try {
+        const job = await requestActImage({
+          project_id: approvalProjectId,
+          act_index: actIndex,
+          act_number: targetAct.actNumber || actIndex + 1,
+          act_title: targetAct.title || targetAct.label,
+          story_title: generatedStory?.story_title || draftProject.title || 'AI Short Film',
+          story_summary: targetAct.text,
+          key_events: targetAct.keyEvents || [],
+          mood: targetAct.mood || null,
+          visual_style: draftProject.style || 'Cinematic',
+          negative_prompt: draftProject.negativePrompt || '',
+          characters: castMembers.map((c) => ({
+            name: c.name,
+            role: c.role,
+            description: c.description,
+            reference_image_url: c.referenceImageUrl,
+          })),
+          previous_acts_context: previousContext,
+        })
+
+        applyJobStateToAct(actIndex, job)
+        if (job.status === 'queued' || job.status === 'processing') {
+          pollJobStatus(actIndex, job.job_id)
+        }
+      } catch (err) {
+        setActs((prev) =>
+          prev.map((act, idx) =>
+            idx === actIndex
+              ? {
+                  ...act,
+                  generationStatus: 'failed',
+                  errorMessage: err.message || t('approval.genericError'),
+                }
+              : act
+          )
+        )
+      }
+    },
+    [acts, approvalProjectId, applyJobStateToAct, castMembers, draftProject, generatedStory, pollJobStatus, t]
+  )
+
+  const handleGenerateAllImages = () => {
+    acts.forEach((act, idx) => {
+      const busy = act.generationStatus === 'queued' || act.generationStatus === 'processing'
+      if (!busy) {
+        handleGenerateActImage(idx)
+      }
+    })
+  }
+
   const handleApproveAndStart = () => {
     const newFilm = launchProductionFromDraft()
     navigate(`/create/status/${newFilm.id}`)
@@ -84,32 +384,24 @@ export default function ApprovalPage() {
   const styleLabel = t(`create.options.${draftProject.style}`)
   const lengthLabel = t(`create.options.${draftProject.length}`)
 
-  return (
-    <div className="max-w-[1320px] mx-auto px-4 sm:px-8 pt-7 pb-14">
+  const illustratedCount = acts.filter((a) => Boolean(a.imageUrl)).length
+  const anyGenerating = acts.some(
+    (a) => a.generationStatus === 'queued' || a.generationStatus === 'processing'
+  )
 
+  return (
+    <div className="max-w-[1380px] mx-auto px-4 sm:px-8 pt-7 pb-16">
       {/* Breadcrumb */}
       <div className="flex flex-wrap items-center gap-2 text-xs text-studio-muted mb-3">
-        <Link
-          to="/"
-          className="hover:text-studio-text transition-colors"
-        >
+        <Link to="/" className="hover:text-studio-text transition-colors">
           {t('common.home')}
         </Link>
-
         <span>/</span>
-
-        <Link
-          to="/create/text-to-video"
-          className="hover:text-studio-text transition-colors"
-        >
+        <Link to="/create/text-to-video" className="hover:text-studio-text transition-colors">
           {t('create.breadcrumb')}
         </Link>
-
         <span>/</span>
-
-        <span className="text-studio-text">
-          {t('approval.breadcrumb')}
-        </span>
+        <span className="text-studio-text">{t('approval.breadcrumb')}</span>
       </div>
 
       {/* Header */}
@@ -118,25 +410,27 @@ export default function ApprovalPage() {
           <h1 className="text-3xl font-extrabold tracking-tight text-studio-text">
             {t('approval.title')}
           </h1>
-
-          <p className="mt-1.5 text-sm text-studio-muted">
-            {t('approval.subtitle')}
-          </p>
+          <p className="mt-1.5 text-sm text-studio-muted">{t('approval.subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={handleGenerateAllImages}
+            disabled={anyGenerating}
+            className="studio-btn-secondary text-xs px-4 py-2.5 border-studio-orange/40 hover:border-studio-orange/80"
+          >
+            <ImagePlus className="w-3.5 h-3.5 text-studio-orange" />
+            {anyGenerating ? t('approval.generatingAll') : t('approval.generateAllImages')}
+          </button>
+
           <button
             type="button"
             onClick={handleRegenerate}
             disabled={regenerating}
             className="studio-btn-secondary text-xs px-4 py-2.5"
           >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${
-                regenerating ? 'animate-spin' : ''
-              }`}
-            />
-
+            <RefreshCw className={`w-3.5 h-3.5 ${regenerating ? 'animate-spin' : ''}`} />
             {t('approval.regenerateDraft')}
           </button>
 
@@ -146,111 +440,97 @@ export default function ApprovalPage() {
             className="studio-btn-primary text-xs px-5 py-2.5"
           >
             {t('approval.approveStart')}
-
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </div>
 
       {/* Blueprint & Character Designer */}
-      <div className="mt-7 grid grid-cols-1 lg:grid-cols-[1.35fr_0.95fr] gap-5 items-start">
-
-        {/* Plot Blueprint */}
-        <div className="studio-card p-6">
-
+      <div className="mt-7 grid grid-cols-1 lg:grid-cols-[1.58fr_0.78fr] gap-6 items-start">
+        {/* Visual Storyboard Plot Blueprint */}
+        <div className="rounded-3xl border border-studio-border dark:bg-studio-card/85 bg-white/80 backdrop-blur-xl p-5 sm:p-6 shadow-studio">
           <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-studio-border">
             <div>
               <h2 className="text-base font-bold text-studio-text">
                 {t('approval.plotBlueprint')}
               </h2>
-
               <p className="text-xs text-studio-muted mt-1">
-                {styleLabel} · {lengthLabel} {t('approval.target')} · {t('approval.scenesCount')}
+                {styleLabel} · {lengthLabel} {t('approval.target')} · {acts.length}{' '}
+                {t('approval.actPrefix')}
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setPlotApproved((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
-                plotApproved
-                  ? 'dark:bg-emerald-500/10 bg-emerald-50 dark:border-emerald-500/40 border-emerald-300 dark:text-emerald-400 text-emerald-700'
-                  : 'bg-studio-input border-studio-border text-studio-muted'
-              }`}
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium dark:bg-white/5 bg-slate-100 border border-studio-border text-studio-muted">
+                <Sparkles className="w-3 h-3 text-studio-orange" />
+                {t('approval.illustratedCount', {
+                  done: illustratedCount,
+                  total: acts.length,
+                })}
+              </span>
 
-              {plotApproved
-                ? t('approval.plotApproved')
-                : t('approval.approvePlot')}
-            </button>
+              <button
+                type="button"
+                onClick={() => setPlotApproved((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
+                  plotApproved
+                    ? 'dark:bg-emerald-500/10 bg-emerald-50 dark:border-emerald-500/40 border-emerald-300 dark:text-emerald-400 text-emerald-700'
+                    : 'bg-studio-input border-studio-border text-studio-muted'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {plotApproved ? t('approval.plotApproved') : t('approval.approvePlot')}
+              </button>
+            </div>
           </div>
 
           {/* Gemini Story Information */}
           {generatedStory && (
-            <div className="mb-6 rounded-xl border border-studio-border bg-studio-input/50 p-4">
-
+            <div className="mt-5 rounded-2xl border border-studio-border dark:bg-white/[0.03] bg-slate-50/90 backdrop-blur-md p-4">
               <h3 className="text-lg font-bold text-studio-text">
                 {generatedStory.story_title}
               </h3>
-
-              <p className="mt-1 text-sm text-studio-orange">
-                {generatedStory.tagline}
-              </p>
-
-              <p className="mt-3 text-xs leading-relaxed text-studio-muted">
+              <p className="mt-1 text-sm text-studio-orange">{generatedStory.tagline}</p>
+              <p className="mt-2.5 text-xs leading-relaxed text-studio-muted">
                 {generatedStory.synopsis}
               </p>
-
-              <p className="mt-3 text-xs text-studio-muted">
-                Genre: {generatedStory.genre?.join(', ')}
-              </p>
-
-              {generatedStory.main_theme && (
-                <p className="mt-2 text-xs text-studio-muted">
-                  Main Theme: {generatedStory.main_theme}
-                </p>
-              )}
+              <div className="mt-3 flex flex-wrap gap-3 text-xs text-studio-muted">
+                {generatedStory.genre?.length > 0 && (
+                  <span>Genre: {generatedStory.genre.join(', ')}</span>
+                )}
+                {generatedStory.main_theme && (
+                  <span>· Main Theme: {generatedStory.main_theme}</span>
+                )}
+              </div>
             </div>
           )}
 
-          {/* Chapters */}
-          <div className="mt-5 space-y-4">
-
+          {/* Act-by-Act Visual Storyboard Cards */}
+          <div className="mt-5 space-y-5">
             {acts.map((act, idx) => (
-              <div key={`${act.label}-${idx}`}>
-
-                <div className="text-xs font-semibold text-studio-orange mb-2">
-                  {act.label}
-                </div>
-
-                <textarea
-                  rows={4}
-                  value={act.text}
-                  onChange={(e) =>
-                    handleActChange(idx, e.target.value)
-                  }
-                  className="studio-input resize-none text-xs leading-relaxed"
-                />
-
-              </div>
+              <ActStoryboardCard
+                key={`${act.actNumber}-${idx}`}
+                act={act}
+                index={idx}
+                visualStyleLabel={styleLabel}
+                onTextChange={handleActChange}
+                onMoodChange={handleMoodChange}
+                onGenerateImage={handleGenerateActImage}
+                onOpenLightbox={setLightboxIndex}
+                t={t}
+              />
             ))}
-
           </div>
         </div>
 
-        {/* Character Designer */}
-        <div className="studio-card p-6">
-
+        {/* AI Character Designer */}
+        <div className="rounded-3xl border border-studio-border dark:bg-studio-card/85 bg-white/80 backdrop-blur-xl p-6 shadow-studio lg:sticky lg:top-24">
           <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-studio-border">
             <div>
               <h2 className="text-base font-bold text-studio-text">
                 {t('approval.characterDesigner')}
               </h2>
-
-              <p className="text-xs text-studio-muted mt-1">
-                {t('approval.characterSub')}
-              </p>
+              <p className="text-xs text-studio-muted mt-1">{t('approval.characterSub')}</p>
             </div>
 
             <button
@@ -263,46 +543,30 @@ export default function ApprovalPage() {
               }`}
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-
-              {castLocked
-                ? t('approval.castLocked')
-                : t('approval.lockCast')}
+              {castLocked ? t('approval.castLocked') : t('approval.lockCast')}
             </button>
           </div>
 
-          {/* Demo Cast - ยังไม่ได้เชื่อม Character AI */}
           <div className="mt-5 space-y-3.5">
-
-            {INITIAL_FILMS[0].cast.map((member, index) => (
+            {castMembers.map((member) => (
               <div
                 key={member.name}
-                className="rounded-xl border border-studio-border bg-studio-input/60 p-4 flex items-start gap-4"
+                className="rounded-2xl border border-studio-border bg-studio-input/60 p-4 flex items-start gap-4"
               >
-
                 <div className="w-[74px] h-[74px] rounded-xl border border-studio-border bg-studio-card overflow-hidden shrink-0">
                   <img
-                    src={
-                      index === 0
-                        ? '/images/neon-rain-detective.png'
-                        : '/images/emerald-sky.png'
-                    }
+                    src={member.referenceImageUrl}
                     alt={member.name}
-                    className="w-full h-full object-cover opacity-75"
+                    className="w-full h-full object-cover opacity-85"
                   />
                 </div>
 
                 <div className="flex-1 min-w-0">
-
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-studio-text">
-                      {member.name}
-                    </h3>
-
+                    <h3 className="text-sm font-bold text-studio-text">{member.name}</h3>
                     <span
                       className={`font-mono text-[10px] font-bold tracking-wider ${
-                        member.role === 'LEAD'
-                          ? 'text-studio-orange'
-                          : 'text-studio-muted'
+                        member.role === 'LEAD' ? 'text-studio-orange' : 'text-studio-muted'
                       }`}
                     >
                       {t(`approval.roles.${member.role}`)}
@@ -312,15 +576,24 @@ export default function ApprovalPage() {
                   <p className="mt-1.5 text-xs text-studio-muted leading-relaxed">
                     {member.description}
                   </p>
-
                 </div>
               </div>
             ))}
-
           </div>
         </div>
-
       </div>
+
+      {/* Lightbox Image Preview Modal */}
+      <ImageLightboxModal
+        open={lightboxIndex !== null}
+        acts={acts}
+        activeIndex={lightboxIndex}
+        visualStyleLabel={styleLabel}
+        onClose={() => setLightboxIndex(null)}
+        onSelectIndex={setLightboxIndex}
+        onRegenerate={handleGenerateActImage}
+        t={t}
+      />
     </div>
   )
 }

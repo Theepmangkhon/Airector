@@ -141,7 +141,55 @@ export function StudioProvider({ children }) {
     flashSeed:
       'A tiny brass clockwork robot discovers a forgotten star-map inside an attic workshop and builds a paper-wing glider to reach the floating lighthouse.',
   })
-  const [generatedStory, setGeneratedStory] = useState(null)
+  const [generatedStory, setGeneratedStoryState] = useState(() => {
+    try {
+      const saved = localStorage.getItem('airector-generated-story')
+      return saved ? JSON.parse(saved) : null
+    } catch {
+      return null
+    }
+  })
+
+  const setGeneratedStory = (story) => {
+    setGeneratedStoryState(story)
+    try {
+      if (story) {
+        localStorage.setItem('airector-generated-story', JSON.stringify(story))
+      } else {
+        localStorage.removeItem('airector-generated-story')
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const [actDraftsByProject, setActDraftsByProject] = useState(() => {
+    try {
+      const saved = localStorage.getItem('airector-act-drafts')
+      return saved ? JSON.parse(saved) : {}
+    } catch {
+      return {}
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('airector-act-drafts', JSON.stringify(actDraftsByProject))
+    } catch {
+      // ignore storage errors
+    }
+  }, [actDraftsByProject])
+
+  const approvalProjectId = useMemo(() => {
+    if (generatedStory?.story_title) {
+      const slug = generatedStory.story_title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')
+      return slug ? `story-${slug}` : `story-${draftProject.id || 'default'}`
+    }
+    return draftProject.id || 'neon-rain-detective'
+  }, [generatedStory, draftProject.id])
   const [unlockModal, setUnlockModal] = useState({ open: false, film: null })
   const [feedbackModal, setFeedbackModal] = useState({
     open: false,
@@ -383,6 +431,9 @@ export function StudioProvider({ children }) {
         createOrUpdateDraftProject,
         generatedStory,
         setGeneratedStory,
+        approvalProjectId,
+        actDraftsByProject,
+        setActDraftsByProject,
         launchProductionFromDraft,
         approveFilm,
         unlockModal,
