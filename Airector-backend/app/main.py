@@ -1,9 +1,12 @@
 import asyncio
 import traceback
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.routers.projects import router as projects_router
 from app.schemas.act_image import (
     ActImageJobResponse,
     ActIllustrationRequest,
@@ -12,19 +15,28 @@ from app.schemas.act_image import (
 from app.schemas.story_request import StoryRequest
 from app.schemas.story_output import StoryOutput
 from app.services.act_image_store import STORAGE_DIR, act_image_store
+from app.services.db_repository import db_repo
 from app.services.gemini_service import gemini_service
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    recovered = db_repo.recover_stale_jobs_on_startup()
+    if recovered:
+        print(f"[Airector] Recovered {recovered} interrupted generation job(s) on startup.")
+    yield
 
 
 app = FastAPI(
     title="Airector API",
     description="AI Content Director Backend",
-    version="1.0.0",
+    version="1.1.0",
+    lifespan=lifespan,
 )
 
-# Serve persisted generated illustrations
+# Serve persisted generated illustrations and assembled media
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/storage", StaticFiles(directory=str(STORAGE_DIR)), name="storage")
-
 
 # Allow React frontend to communicate with this API
 app.add_middleware(
@@ -41,6 +53,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(projects_router)
 
 
 @app.get("/")
@@ -65,11 +79,7 @@ async def health_check():
 async def generate_story(request: StoryRequest):
     try:
         story_input = request.model_dump()
-
-        story = await gemini_service.generate_story(
-            story_input
-        )
-
+        story = await gemini_service.generate_story(story_input)
         return story
 
     except ValueError as error:
@@ -119,6 +129,23 @@ async def _execute_act_image_job(job_id: str, req_dict: dict) -> None:
             mood=mood,
             visual_composition=composition_guide,
         )
+
+        # Sync completed illustration into SQLite chapter record if this project exists in DB
+        saved_job = act_image_store.get_job(job_id)
+        if saved_job and saved_job.image_url:
+            story = db_repo.get_story_with_chapters(req_dict["project_id"])
+            if story:
+                chapters = story.get("chapters") or []
+                idx = int(req_dict["act_index"])
+                if 0 <= idx < len(chapters):
+                    db_repo.update_chapter_illustration(
+                        chapter_id=chapters[idx]["chapter_id"],
+                        image_asset_id=saved_job.asset_id,
+                        image_url=saved_job.image_url,
+                        mood=mood,
+                        visual_composition=composition_guide,
+                        prompt_used=final_prompt,
+                    )
 
     except Exception as error:
         print("\n========== ACT ILLUSTRATION ERROR ==========")

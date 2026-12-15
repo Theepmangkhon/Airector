@@ -1,11 +1,6 @@
-
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, Optional
 
-
-# ==============================
-# Chapter Model
-# ==============================
 
 class Chapter(BaseModel):
     chapter_number: int
@@ -15,11 +10,8 @@ class Chapter(BaseModel):
     key_events: List[str]
     character_development: str
     ending_hook: str
+    mood: str = "Mystery"
 
-
-# ==============================
-# Plot Twist Model
-# ==============================
 
 class PlotTwistChapter(BaseModel):
     chapter_number: int = Field(default=4)
@@ -32,23 +24,20 @@ class PlotTwistChapter(BaseModel):
     ending: str
 
 
-# ==============================
-# Complete Story Model
-# ==============================
-
 class StoryOutput(BaseModel):
     story_title: str
     tagline: str
     synopsis: str
     genre: List[str]
     main_theme: str
+    world_rules: List[str] = Field(default_factory=list)
 
     chapters: List[Chapter] = Field(
         min_length=3,
-        max_length=3
+        max_length=3,
     )
 
-    plot_twist_chapter: PlotTwistChapter
+    plot_twist_chapter: Optional[PlotTwistChapter] = None
 
-    consistency_notes: List[str]
-    unresolved_questions: List[str]
+    consistency_notes: List[str] = Field(default_factory=list)
+    unresolved_questions: List[str] = Field(default_factory=list)

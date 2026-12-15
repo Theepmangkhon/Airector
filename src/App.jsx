@@ -1,6 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
-import { useEffect } from "react";
-import { testConnection } from "./lib/testConnection";
+import { useEffect } from 'react'
+import { testConnection } from './lib/testConnection'
 import { StudioProvider } from './context/StudioContext'
 import Navbar from './components/Navbar'
 import UnlockModal from './components/UnlockModal'
@@ -10,6 +10,9 @@ import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
 import CreateStudioPage from './pages/CreateStudioPage'
 import ApprovalPage from './pages/ApprovalPage'
+import ProjectStoryPage from './pages/ProjectStoryPage'
+import CharacterReviewPage from './pages/CharacterReviewPage'
+import ScriptReviewPage from './pages/ScriptReviewPage'
 import GenerationStatusPage from './pages/GenerationStatusPage'
 import VideoPlayerPage from './pages/VideoPlayerPage'
 import MyCollectionPage from './pages/MyCollectionPage'
@@ -21,9 +24,9 @@ import AccountSettingsPage from './pages/AccountSettingsPage'
 
 export default function App() {
   useEffect(() => {
-    
-    testConnection();
-  }, []);
+    testConnection()
+  }, [])
+
   return (
     <StudioProvider>
       <div className="min-h-screen bg-studio-bg text-studio-text flex flex-col">
@@ -38,6 +41,10 @@ export default function App() {
             <Route path="/create/status" element={<GenerationStatusPage />} />
             <Route path="/create/status/:id" element={<GenerationStatusPage />} />
             <Route path="/create/:mode" element={<CreateStudioPage />} />
+            <Route path="/projects/:projectId/story" element={<ProjectStoryPage />} />
+            <Route path="/projects/:projectId/characters" element={<CharacterReviewPage />} />
+            <Route path="/projects/:projectId/script" element={<ScriptReviewPage />} />
+            <Route path="/projects/:projectId/progress" element={<GenerationStatusPage />} />
             <Route path="/collection" element={<MyCollectionPage />} />
             <Route path="/player/:id" element={<VideoPlayerPage />} />
             <Route path="/plans" element={<PlansPage />} />
@@ -53,5 +60,4 @@ export default function App() {
       </div>
     </StudioProvider>
   )
-  
 }

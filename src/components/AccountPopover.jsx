@@ -11,7 +11,7 @@ import {
 import { useStudio } from '../context/StudioContext'
 
 export default function AccountPopover({ onClose }) {
-  const { user, films, logout, t } = useStudio()
+  const { user, projects, logout, t } = useStudio()
   const navigate = useNavigate()
 
   const handleNavigate = (path) => {
@@ -91,7 +91,7 @@ export default function AccountPopover({ onClose }) {
             <Film className="w-4 h-4 text-studio-muted" />
             {t('popover.myCollection')}
           </span>
-          <span className="font-mono text-xs text-studio-muted">{films.length}</span>
+          <span className="font-mono text-xs text-studio-muted">{projects.length}</span>
         </Link>
 
         <Link

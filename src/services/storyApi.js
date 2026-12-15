@@ -1,6 +1,22 @@
+import { supabase } from '../lib/supabase'
+
 const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 ).replace(/\/$/, '')
+
+async function getAuthHeaders(extra = {}) {
+  const headers = { ...extra }
+  try {
+    const { data } = await supabase.auth.getSession()
+    const token = data?.session?.access_token
+    if (token) {
+      headers.Authorization = `Bearer ${token}`
+    }
+  } catch {
+    // ignore session errors
+  }
+  return headers
+}
 
 async function handleJsonResponse(response) {
   const result = await response.json().catch(() => null)
@@ -19,38 +35,174 @@ async function handleJsonResponse(response) {
   return result
 }
 
-export async function generateStory(payload) {
-  const response = await fetch(`${API_BASE_URL}/api/story/generate`, {
+async function apiRequest(path, options = {}) {
+  const headers = await getAuthHeaders({
+    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    ...(options.headers || {}),
+  })
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers,
+  })
+  return handleJsonResponse(response)
+}
+
+// ----------------------------------------------------------------------
+// CONFIG & DYNAMIC PROMPT PREVIEW
+// ----------------------------------------------------------------------
+export function previewDynamicPrompt(payload) {
+  return apiRequest('/api/config/preview-prompt', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
     body: JSON.stringify(payload),
   })
-
-  return handleJsonResponse(response)
 }
 
-export async function requestActImage(payload) {
-  const response = await fetch(`${API_BASE_URL}/api/acts/generate-image`, {
+// ----------------------------------------------------------------------
+// PROJECT MANAGEMENT (DATABASE-BACKED)
+// ----------------------------------------------------------------------
+export function listProjects() {
+  return apiRequest('/api/projects')
+}
+
+export function createProject(payload) {
+  return apiRequest('/api/projects', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
     body: JSON.stringify(payload),
   })
-
-  return handleJsonResponse(response)
 }
 
-export async function getActImageJob(jobId) {
-  const response = await fetch(`${API_BASE_URL}/api/acts/jobs/${encodeURIComponent(jobId)}`)
-  return handleJsonResponse(response)
+export function getProjectBundle(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}`)
 }
 
-export async function getProjectActImages(projectId) {
-  const response = await fetch(`${API_BASE_URL}/api/acts/projects/${encodeURIComponent(projectId)}`)
-  return handleJsonResponse(response)
+export function updateProject(projectId, payload) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteProject(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+  })
+}
+
+// ----------------------------------------------------------------------
+// COMPLETE AI PRODUCTION WORKFLOW
+// ----------------------------------------------------------------------
+export function startStoryGeneration(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/story/generate`, {
+    method: 'POST',
+  })
+}
+
+export function updateStory(projectId, payload) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/story`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function approveStory(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/story/approve`, {
+    method: 'POST',
+  })
+}
+
+export function startCharacterGeneration(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/characters/generate`, {
+    method: 'POST',
+  })
+}
+
+export function updateCharacter(projectId, characterId, payload) {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/characters/${encodeURIComponent(characterId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  )
+}
+
+export function approveCharacters(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/characters/approve`, {
+    method: 'POST',
+  })
+}
+
+export function startScriptGeneration(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/script/generate`, {
+    method: 'POST',
+  })
+}
+
+export function updateScene(projectId, sceneId, payload) {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  )
+}
+
+export function startSceneProduction(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/scenes/produce`, {
+    method: 'POST',
+  })
+}
+
+export function regenerateScene(projectId, sceneId, revisionNote = '') {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/regenerate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ revision_note: revisionNote }),
+    }
+  )
+}
+
+export function assembleFinalVideo(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/assemble`, {
+    method: 'POST',
+  })
+}
+
+export function getGenerationJob(jobId) {
+  return apiRequest(`/api/jobs/${encodeURIComponent(jobId)}`)
+}
+
+export function retryGenerationJob(jobId) {
+  return apiRequest(`/api/jobs/${encodeURIComponent(jobId)}/retry`, {
+    method: 'POST',
+  })
+}
+
+// ----------------------------------------------------------------------
+// LEGACY / ACT ILLUSTRATION HELPERS
+// ----------------------------------------------------------------------
+export function generateStory(payload) {
+  return apiRequest('/api/story/generate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function requestActImage(payload) {
+  return apiRequest('/api/acts/generate-image', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getActImageJob(jobId) {
+  return apiRequest(`/api/acts/jobs/${encodeURIComponent(jobId)}`)
+}
+
+export function getProjectActImages(projectId) {
+  return apiRequest(`/api/acts/projects/${encodeURIComponent(projectId)}`)
 }
 
 export function resolveMediaUrl(url) {

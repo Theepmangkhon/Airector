@@ -1,0 +1,363 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import {
+  AlertCircle,
+  Clapperboard,
+  Clock,
+  Film,
+  Loader2,
+  RefreshCw,
+  Save,
+  Sparkles,
+} from 'lucide-react'
+import { useStudio } from '../context/StudioContext'
+import WorkflowStepper from '../components/WorkflowStepper'
+import {
+  assembleFinalVideo,
+  getProjectBundle,
+  retryGenerationJob,
+  startSceneProduction,
+  startScriptGeneration,
+  updateScene,
+} from '../services/storyApi'
+
+export default function ScriptReviewPage() {
+  const { projectId } = useParams()
+  const navigate = useNavigate()
+  const { refreshProjects, openFeedback, t } = useStudio()
+
+  const [bundle, setBundle] = useState(null)
+  const [scenes, setScenes] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [savingId, setSavingId] = useState(null)
+  const [busyAction, setBusyAction] = useState('')
+
+  const loadBundle = useCallback(async () => {
+    try {
+      const data = await getProjectBundle(projectId)
+      setBundle(data)
+      setScenes(data?.scenes || [])
+      return data
+    } finally {
+      setLoading(false)
+    }
+  }, [projectId])
+
+  useEffect(() => {
+    loadBundle()
+  }, [loadBundle])
+
+  const projectStatus = bundle?.project?.project_status
+  useEffect(() => {
+    if (projectStatus !== 'GENERATING_SCRIPT') return
+    const timer = setInterval(async () => {
+      const latest = await loadBundle()
+      if (latest?.project?.project_status !== 'GENERATING_SCRIPT') {
+        refreshProjects()
+      }
+    }, 1800)
+    return () => clearInterval(timer)
+  }, [projectStatus, loadBundle, refreshProjects])
+
+  const handleSceneChange = (sceneId, field, value) => {
+    setScenes((prev) =>
+      prev.map((s) => (s.scene_id === sceneId ? { ...s, [field]: value } : s))
+    )
+  }
+
+  const handleSaveScene = async (sc) => {
+    setSavingId(sc.scene_id)
+    try {
+      await updateScene(projectId, sc.scene_id, {
+        title: sc.title,
+        scene_description: sc.scene_description,
+        script_content: sc.script_content,
+        action_description: sc.action_description,
+        duration_seconds: Number(sc.duration_seconds),
+      })
+      openFeedback('Scene Updated', `Scene ${sc.scene_number} saved and duration validated.`, 'SCRIPTWRITER')
+    } catch (err) {
+      openFeedback('Save Failed', err.message, 'VALIDATION ERROR')
+    } finally {
+      setSavingId(null)
+    }
+  }
+
+  const handleProduceScenes = async () => {
+    setBusyAction('produce')
+    try {
+      await startSceneProduction(projectId)
+      await refreshProjects()
+      navigate(`/projects/${projectId}/progress`)
+    } catch (err) {
+      openFeedback('Scene Production Error', err.message, 'ERROR')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const handleAssembleDirect = async () => {
+    setBusyAction('assemble')
+    try {
+      await assembleFinalVideo(projectId)
+      await refreshProjects()
+      navigate(`/projects/${projectId}/progress`)
+    } catch (err) {
+      openFeedback('Assembly Error', err.message, 'ERROR')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const handleRetryFailed = async () => {
+    const failedJob = (bundle?.jobs || []).find(
+      (j) => j.job_type === 'SCRIPT_GENERATION' && j.job_status === 'FAILED'
+    )
+    if (failedJob) {
+      await retryGenerationJob(failedJob.job_id)
+    } else {
+      await startScriptGeneration(projectId)
+    }
+    await loadBundle()
+    refreshProjects()
+  }
+
+  if (loading) {
+    return (
+      <div className="max-w-[1320px] mx-auto px-4 sm:px-8 py-16 flex items-center justify-center gap-3 text-studio-muted">
+        <Loader2 className="w-5 h-5 animate-spin text-studio-orange" />
+        Loading script and scenes...
+      </div>
+    )
+  }
+
+  const project = bundle?.project
+  if (!project) return null
+
+  const totalSec = scenes.reduce((acc, s) => acc + Number(s.duration_seconds || 0), 0)
+  const maxSec = (project.max_duration_minutes || project.target_duration_minutes * 1.15) * 60
+  const overLimit = totalSec > maxSec
+
+  return (
+    <div className="max-w-[1320px] mx-auto px-4 sm:px-8 pt-7 pb-16">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-studio-muted mb-2">
+        <Link to="/" className="hover:text-studio-text">
+          {t('common.home')}
+        </Link>
+        <span>/</span>
+        <Link to="/collection" className="hover:text-studio-text">
+          {t('nav.collection')}
+        </Link>
+        <span>/</span>
+        <span className="text-studio-text">{project.project_name}</span>
+      </div>
+
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-extrabold tracking-tight text-studio-text">
+            Script &amp; Scene Breakdown
+          </h1>
+          <p className="mt-1 text-sm text-studio-muted">
+            Generated by AI Scriptwriter from your approved story and locked cast (FR-24 – FR-26).
+          </p>
+        </div>
+
+        {scenes.length > 0 && project.project_status !== 'GENERATING_SCRIPT' && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleProduceScenes}
+              disabled={Boolean(busyAction) || overLimit}
+              className="studio-btn-secondary text-xs px-4 py-2.5 border-studio-orange/40"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-studio-orange" />
+              {busyAction === 'produce' ? 'Starting Scene AI...' : 'Generate Scene Visuals'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleAssembleDirect}
+              disabled={Boolean(busyAction) || overLimit}
+              className="studio-btn-primary text-xs px-5 py-2.5"
+            >
+              <Clapperboard className="w-4 h-4" />
+              {busyAction === 'assemble' ? 'Starting Assembly...' : 'Assemble Final Video'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      <WorkflowStepper
+        projectId={projectId}
+        activeStage="script"
+        projectStatus={project.project_status}
+        storyApproved={bundle?.story?.approval_status === 'APPROVED'}
+        charsApproved={bundle?.characters?.every((c) => c.approval_status === 'APPROVED')}
+        hasScenes={scenes.length > 0}
+      />
+
+      {/* Runtime & Production Config Strip */}
+      {scenes.length > 0 && (
+        <div className="mb-5 studio-card px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="inline-flex items-center gap-1.5 font-mono text-studio-text">
+              <Clock className="w-3.5 h-3.5 text-studio-orange" />
+              Total: {(totalSec / 60).toFixed(1)}m / Target: {project.target_duration_minutes}m
+            </span>
+            <span className={`font-mono ${overLimit ? 'text-rose-400 font-bold' : 'text-emerald-400'}`}>
+              115% Limit: {(maxSec / 60).toFixed(1)}m ({overLimit ? 'EXCEEDED' : 'OK'})
+            </span>
+          </div>
+          <div className="text-studio-muted font-mono">
+            Subtitles: {project.subtitle_enabled ? 'ON' : 'OFF'} · Music:{' '}
+            {project.music_enabled ? 'ON' : 'OFF'} · Style: {project.visual_style}
+          </div>
+        </div>
+      )}
+
+      {project.project_status === 'GENERATING_SCRIPT' && (
+        <div className="studio-card p-10 text-center">
+          <Loader2 className="w-10 h-10 text-studio-orange animate-spin mx-auto mb-4" />
+          <h2 className="text-lg font-bold text-studio-text">
+            AI Scriptwriter is writing scenes &amp; dialogue...
+          </h2>
+          <p className="text-xs text-studio-muted mt-1.5">
+            Allocating scene durations within your {project.target_duration_minutes}m (+15%) runtime budget.
+          </p>
+        </div>
+      )}
+
+      {project.project_status === 'FAILED' && project.failed_stage === 'SCRIPT_GENERATION' && (
+        <div className="studio-card p-8 border-rose-500/40 text-center">
+          <AlertCircle className="w-9 h-9 text-rose-400 mx-auto mb-3" />
+          <h2 className="text-lg font-bold text-studio-text">Script Generation Failed</h2>
+          <p className="text-xs text-rose-300 mt-1.5">{project.error_message}</p>
+          <button type="button" onClick={handleRetryFailed} className="studio-btn-primary text-xs px-5 py-2.5 mt-5">
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry Script Generation
+          </button>
+        </div>
+      )}
+
+      {project.project_status !== 'GENERATING_SCRIPT' && scenes.length > 0 && (
+        <div className="space-y-4">
+          {scenes.map((sc) => (
+            <div key={sc.scene_id} className="studio-card p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-studio-border">
+                <div className="flex items-center gap-3">
+                  <span className="px-2.5 py-1 rounded-lg bg-studio-orange/15 border border-studio-orange/35 font-mono text-xs font-bold text-studio-orange">
+                    SCENE {String(sc.scene_number).padStart(2, '0')}
+                  </span>
+                  <input
+                    type="text"
+                    value={sc.title}
+                    onChange={(e) => handleSceneChange(sc.scene_id, 'title', e.target.value)}
+                    className="studio-input py-1.5 text-sm font-bold w-64 sm:w-80"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-full border border-studio-border bg-studio-input text-studio-muted">
+                    {sc.camera_shot} · {sc.camera_movement}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full border border-studio-border bg-studio-input text-studio-muted">
+                    {sc.emotion}
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 font-mono text-studio-text">
+                    <span>Sec:</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={600}
+                      value={sc.duration_seconds}
+                      onChange={(e) =>
+                        handleSceneChange(sc.scene_id, 'duration_seconds', e.target.value)
+                      }
+                      className="w-16 bg-studio-input border border-studio-border rounded-lg px-2 py-1 text-xs text-center"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-studio-muted mb-1">
+                      Visual Scene Description ({sc.location})
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={sc.scene_description}
+                      onChange={(e) =>
+                        handleSceneChange(sc.scene_id, 'scene_description', e.target.value)
+                      }
+                      className="studio-input text-xs resize-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-studio-muted mb-1">
+                      Script &amp; Action Beats
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={sc.script_content}
+                      onChange={(e) =>
+                        handleSceneChange(sc.scene_id, 'script_content', e.target.value)
+                      }
+                      className="studio-input text-xs resize-none font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-studio-border bg-studio-input/50 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-studio-text inline-flex items-center gap-1.5">
+                      <Film className="w-3.5 h-3.5 text-studio-orange" />
+                      Dialogues &amp; Audio Cue ({sc.music_mood})
+                    </span>
+                    <span className="font-mono text-[10px] text-studio-subtle">
+                      Status: {sc.generation_status}
+                    </span>
+                  </div>
+
+                  {(sc.dialogues || []).length === 0 ? (
+                    <p className="text-xs text-studio-subtle">Visual-only scene (no spoken dialogue).</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {sc.dialogues.map((dlg) => (
+                        <div
+                          key={dlg.dialogue_id}
+                          className="rounded-lg border border-studio-border bg-studio-card px-3 py-2 text-xs"
+                        >
+                          <div className="font-semibold text-studio-orange">
+                            {dlg.character_name}{' '}
+                            <span className="text-[10px] text-studio-subtle font-normal">
+                              ({dlg.emotion})
+                            </span>
+                          </div>
+                          <div className="text-studio-text mt-0.5">{dlg.dialogue_text}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => handleSaveScene(sc)}
+                  disabled={savingId === sc.scene_id}
+                  className="studio-btn-secondary text-xs px-3.5 py-1.5"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingId === sc.scene_id ? 'Saving...' : 'Save Scene'}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { INITIAL_CARDS, INITIAL_FILMS, INITIAL_TRANSACTIONS } from '../data/airectorData'
 import { createTranslator } from '../i18n/translations'
 import { supabase } from '../lib/supabase'
+import { listProjects } from '../services/storyApi'
 
 const StudioContext = createContext(null)
 
@@ -105,6 +106,38 @@ export function StudioProvider({ children }) {
   }, [])
 
   const [films, setFilms] = useState(INITIAL_FILMS)
+  const [projects, setProjects] = useState([])
+  const [projectsLoading, setProjectsLoading] = useState(false)
+  const [projectsError, setProjectsError] = useState('')
+
+  const refreshProjects = useCallback(async () => {
+    if (!user.isAuthenticated) {
+      setProjects([])
+      setProjectsError('')
+      return []
+    }
+    setProjectsLoading(true)
+    setProjectsError('')
+    try {
+      const res = await listProjects()
+      const items = res?.projects || []
+      setProjects(items)
+      return items
+    } catch (err) {
+      setProjectsError(err.message || 'Unable to load projects from server.')
+      return []
+    } finally {
+      setProjectsLoading(false)
+    }
+  }, [user.isAuthenticated])
+
+  useEffect(() => {
+    if (user.isAuthenticated) {
+      refreshProjects()
+    } else {
+      setProjects([])
+    }
+  }, [user.isAuthenticated, refreshProjects])
   const [transactions, setTransactions] = useState(INITIAL_TRANSACTIONS)
   const [cards, setCards] = useState(INITIAL_CARDS)
   const [promptPayEnabled, setPromptPayEnabled] = useState(false)
@@ -419,6 +452,11 @@ export function StudioProvider({ children }) {
         authLoading,
         films,
         setFilms,
+        projects,
+        setProjects,
+        projectsLoading,
+        projectsError,
+        refreshProjects,
         transactions,
         cards,
         promptPayEnabled,

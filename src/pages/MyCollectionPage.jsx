@@ -1,45 +1,145 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowRight, ChevronDown, Search, Zap } from 'lucide-react'
+import {
+  AlertCircle,
+  ArrowRight,
+  ChevronDown,
+  Clapperboard,
+  Film,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  Search,
+  Trash2,
+  Zap,
+} from 'lucide-react'
 import { useStudio } from '../context/StudioContext'
+import { deleteProject, resolveMediaUrl, updateProject } from '../services/storyApi'
+import { getProjectRoute, getStatusMeta } from '../utils/projectRouting'
 
-const FILTERS = ['All', 'Unlocked', 'Preview Only', 'Needs Approval', 'Rendering']
-const STYLES = ['All Styles', 'Cinematic', 'Niji Style', '3D Cartoon', '2D Cartoon']
+const FILTER_CATEGORIES = ['All', 'In Progress', 'Needs Review', 'Completed', 'Failed', 'Draft']
+const STYLE_OPTIONS = ['All Styles', 'Cinematic Style', 'Niji Style', '3D Cartoon', '2D Cartoon']
+
+function getDefaultThumbForStyle(style) {
+  const s = (style || '').toLowerCase()
+  if (s.includes('niji')) return '/images/sakura-bridge.png'
+  if (s.includes('3d')) return '/images/emerald-sky.png'
+  if (s.includes('2d')) return '/images/skyline-whiskers.png'
+  return '/images/neon-rain-detective.png'
+}
 
 export default function MyCollectionPage() {
   const navigate = useNavigate()
-  const { user, films, openUnlockModal, t } = useStudio()
+  const {
+    user,
+    projects,
+    projectsLoading,
+    projectsError,
+    refreshProjects,
+    openFeedback,
+    t,
+  } = useStudio()
+
   const [activeFilter, setActiveFilter] = useState('All')
   const [search, setSearch] = useState('')
   const [styleFilter, setStyleFilter] = useState('All Styles')
+  const [editingProject, setEditingProject] = useState(null)
+  const [editTitle, setEditTitle] = useState('')
+  const [deletingId, setDeletingId] = useState(null)
+
+  useEffect(() => {
+    if (user.isAuthenticated) {
+      refreshProjects()
+    }
+  }, [user.isAuthenticated, refreshProjects])
+
+  // Auto-refresh when any project has an active background job
+  const hasActiveJobs = useMemo(
+    () =>
+      projects.some((p) =>
+        [
+          'GENERATING_STORY',
+          'GENERATING_CHARACTERS',
+          'GENERATING_SCRIPT',
+          'GENERATING_SCENES',
+          'ASSEMBLING_VIDEO',
+        ].includes(p.project_status)
+      ),
+    [projects]
+  )
+
+  useEffect(() => {
+    if (!hasActiveJobs || !user.isAuthenticated) return
+    const timer = setInterval(() => {
+      refreshProjects()
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [hasActiveJobs, user.isAuthenticated, refreshProjects])
 
   const counts = useMemo(() => {
-    return {
-      All: films.length,
-      Unlocked: films.filter((f) => f.status === 'Unlocked').length,
-      'Preview Only': films.filter((f) => f.status === 'Preview Only').length,
-      'Needs Approval': films.filter((f) => f.status === 'Needs Approval').length,
-      Rendering: films.filter((f) => f.status === 'Rendering').length,
+    const map = {
+      All: projects.length,
+      'In Progress': 0,
+      'Needs Review': 0,
+      Completed: 0,
+      Failed: 0,
+      Draft: 0,
     }
-  }, [films])
+    projects.forEach((p) => {
+      const cat = getStatusMeta(p.project_status).category
+      if (map[cat] !== undefined) map[cat] += 1
+    })
+    return map
+  }, [projects])
 
-  const filteredFilms = useMemo(() => {
-    return films.filter((film) => {
-      if (activeFilter !== 'All' && film.status !== activeFilter) return false
-      if (styleFilter !== 'All Styles' && film.style !== styleFilter) return false
+  const filteredProjects = useMemo(() => {
+    return projects.filter((proj) => {
+      const meta = getStatusMeta(proj.project_status)
+      if (activeFilter !== 'All' && meta.category !== activeFilter) return false
+      if (styleFilter !== 'All Styles') {
+        const projStyle = proj.visual_style || ''
+        if (!projStyle.toLowerCase().includes(styleFilter.replace(' Style', '').toLowerCase())) {
+          return false
+        }
+      }
       if (search.trim()) {
         const q = search.toLowerCase()
         if (
-          !film.title.toLowerCase().includes(q) &&
-          !film.style.toLowerCase().includes(q) &&
-          !film.mode.toLowerCase().includes(q)
+          !(proj.project_name || '').toLowerCase().includes(q) &&
+          !(proj.visual_style || '').toLowerCase().includes(q) &&
+          !(proj.generation_mode || '').toLowerCase().includes(q)
         ) {
           return false
         }
       }
       return true
     })
-  }, [films, activeFilter, styleFilter, search])
+  }, [projects, activeFilter, styleFilter, search])
+
+  const handleDelete = async (project) => {
+    setDeletingId(project.project_id)
+    try {
+      await deleteProject(project.project_id)
+      await refreshProjects()
+      openFeedback('Project Deleted', `"${project.project_name}" and its media assets were deleted.`, 'PROJECT MANAGEMENT')
+    } catch (err) {
+      openFeedback('Delete Failed', err.message || 'Unable to delete project.', 'ERROR')
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  const handleSaveEdit = async (e) => {
+    e.preventDefault()
+    if (!editingProject || !editTitle.trim()) return
+    try {
+      await updateProject(editingProject.project_id, { project_name: editTitle.trim() })
+      setEditingProject(null)
+      await refreshProjects()
+    } catch (err) {
+      openFeedback('Update Failed', err.message || 'Unable to rename project.', 'ERROR')
+    }
+  }
 
   return (
     <div className="max-w-[1320px] mx-auto px-4 sm:px-8 pt-7 pb-16">
@@ -61,29 +161,40 @@ export default function MyCollectionPage() {
           <p className="mt-1.5 text-sm text-studio-muted">{t('collection.subtitle')}</p>
         </div>
 
-        <div className="inline-flex items-center gap-3.5 rounded-full bg-studio-card border border-studio-border px-4 py-2 self-start lg:self-auto">
-          <span className="inline-flex items-center gap-2 text-xs font-mono font-bold text-studio-text">
-            <Zap className="w-4 h-4 text-studio-orange fill-studio-orange" />
-            {user.tokens.toLocaleString()} {t('common.tokens')}
-          </span>
-          <span className="h-4 w-px bg-studio-border" />
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 border border-amber-500/30 dark:text-amber-400 text-amber-700">
-            {t('billing.planLabel', { plan: user.plan })}
-          </span>
-          <Link
-            to="/plans?tab=token"
-            className="text-xs font-semibold text-studio-orange hover:underline inline-flex items-center gap-1"
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center gap-3.5 rounded-full bg-studio-card border border-studio-border px-4 py-2">
+            <span className="inline-flex items-center gap-2 text-xs font-mono font-bold text-studio-text">
+              <Zap className="w-4 h-4 text-studio-orange fill-studio-orange" />
+              {user.tokens.toLocaleString()} {t('common.tokens')}
+            </span>
+            <span className="h-4 w-px bg-studio-border" />
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 border border-amber-500/30 dark:text-amber-400 text-amber-700">
+              {t('billing.planLabel', { plan: user.plan })}
+            </span>
+            <Link
+              to="/plans?tab=token"
+              className="text-xs font-semibold text-studio-orange hover:underline inline-flex items-center gap-1"
+            >
+              {t('collection.topUp')}
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate('/create/text-to-video')}
+            className="studio-btn-primary text-xs px-4 py-2.5"
           >
-            {t('collection.topUp')}
-            <ArrowRight className="w-3 h-3" />
-          </Link>
+            <Clapperboard className="w-3.5 h-3.5" />
+            {t('nav.createProject')}
+          </button>
         </div>
       </div>
 
       {/* Filter & Search Bar */}
       <div className="mt-7 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="inline-flex flex-wrap items-center gap-1 rounded-full bg-studio-card border border-studio-border p-1">
-          {FILTERS.map((filter) => {
+          {FILTER_CATEGORIES.map((filter) => {
             const active = activeFilter === filter
             return (
               <button
@@ -96,7 +207,7 @@ export default function MyCollectionPage() {
                     : 'text-studio-muted hover:text-studio-text'
                 }`}
               >
-                {t(`collection.filters.${filter}`)} ({counts[filter]})
+                {filter} ({counts[filter] || 0})
               </button>
             )
           })}
@@ -120,9 +231,9 @@ export default function MyCollectionPage() {
               onChange={(e) => setStyleFilter(e.target.value)}
               className="appearance-none bg-studio-card border border-studio-border rounded-xl pl-3.5 pr-8 py-2 text-xs text-studio-text focus:outline-none focus:border-studio-orange/70 cursor-pointer"
             >
-              {STYLES.map((st) => (
+              {STYLE_OPTIONS.map((st) => (
                 <option key={st} value={st} className="bg-studio-card text-studio-text">
-                  {st === 'All Styles' ? t('collection.allStyles') : t(`collection.styles.${st}`)}
+                  {st}
                 </option>
               ))}
             </select>
@@ -131,130 +242,221 @@ export default function MyCollectionPage() {
         </div>
       </div>
 
-      {/* Film Grid */}
-      {filteredFilms.length === 0 ? (
+      {/* Unauthenticated Gate */}
+      {!user.isAuthenticated ? (
         <div className="mt-8 studio-card p-12 text-center">
-          <p className="text-sm font-semibold text-studio-text">{t('collection.noMatchTitle')}</p>
-          <p className="text-xs text-studio-muted mt-1">{t('collection.noMatchDesc')}</p>
+          <Film className="w-8 h-8 text-studio-orange mx-auto mb-3" />
+          <p className="text-sm font-semibold text-studio-text">Sign in to view your projects</p>
+          <p className="text-xs text-studio-muted mt-1">
+            Your short film projects, drafts, and generated videos are stored privately per account.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="studio-btn-primary text-xs px-5 py-2.5 mt-4"
+          >
+            {t('nav.signIn')}
+          </button>
+        </div>
+      ) : projectsLoading && projects.length === 0 ? (
+        <div className="mt-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {[1, 2, 3].map((n) => (
+            <div key={n} className="studio-card overflow-hidden animate-pulse">
+              <div className="aspect-[16/9] bg-studio-elevated" />
+              <div className="p-4 space-y-2.5">
+                <div className="h-4 w-2/3 bg-studio-elevated rounded" />
+                <div className="h-3 w-1/2 bg-studio-elevated rounded" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : projectsError ? (
+        <div className="mt-8 studio-card p-8 text-center border-rose-500/40">
+          <AlertCircle className="w-7 h-7 text-rose-400 mx-auto mb-2" />
+          <p className="text-sm font-semibold text-studio-text">Unable to load projects</p>
+          <p className="text-xs text-studio-muted mt-1">{projectsError}</p>
+          <button
+            type="button"
+            onClick={refreshProjects}
+            className="studio-btn-secondary text-xs px-4 py-2 mt-4"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
+          </button>
+        </div>
+      ) : filteredProjects.length === 0 ? (
+        <div className="mt-8 studio-card p-12 text-center">
+          <Film className="w-8 h-8 text-studio-orange mx-auto mb-3" />
+          <p className="text-sm font-semibold text-studio-text">
+            {projects.length === 0 ? 'No projects yet' : t('collection.noMatchTitle')}
+          </p>
+          <p className="text-xs text-studio-muted mt-1">
+            {projects.length === 0
+              ? 'Create your first AI short film project to begin directing.'
+              : t('collection.noMatchDesc')}
+          </p>
+          {projects.length === 0 && (
+            <button
+              type="button"
+              onClick={() => navigate('/create/text-to-video')}
+              className="studio-btn-primary text-xs px-5 py-2.5 mt-4"
+            >
+              {t('nav.createProject')}
+            </button>
+          )}
         </div>
       ) : (
         <div className="mt-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filteredFilms.map((film) => {
-            const isUnlocked = film.status === 'Unlocked'
-            const isPreview = film.status === 'Preview Only'
-            const isApproval = film.status === 'Needs Approval'
-            const isRendering = film.status === 'Rendering'
-
-            const badgeClass = isUnlocked
-              ? 'bg-emerald-950/85 border-emerald-500/40 text-emerald-400'
-              : isPreview
-              ? 'bg-[#12192E]/90 border-studio-borderStrong text-white'
-              : isApproval
-              ? 'bg-amber-950/85 border-amber-500/40 text-amber-300'
-              : 'bg-amber-950/85 border-studio-orange/50 text-studio-orange'
-
-            const badgeText = isRendering
-              ? t('collection.statuses.Rendering', { progress: film.progress || 66 })
-              : t(`collection.statuses.${film.status}`)
-
-            const modeKey =
-              film.mode === 'Image to Video'
-                ? 'imageToVideo'
-                : film.mode === 'Flash Generate'
-                ? 'flashGenerate'
-                : 'textToVideo'
+          {filteredProjects.map((project) => {
+            const meta = getStatusMeta(project.project_status)
+            const latestJob = project.latest_job
+            const isActiveJob =
+              latestJob && (latestJob.job_status === 'QUEUED' || latestJob.job_status === 'PROCESSING')
+            const thumb =
+              resolveMediaUrl(project.thumbnail_url) ||
+              getDefaultThumbForStyle(project.visual_style)
+            const createdStr = project.created_at
+              ? new Date(project.created_at).toLocaleDateString('en-US', {
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                })
+              : ''
 
             return (
               <div
-                key={film.id}
+                key={project.project_id}
                 className="studio-card overflow-hidden flex flex-col hover:border-studio-borderStrong transition-all group"
               >
                 {/* Thumbnail */}
-                <div className="relative aspect-[16/9] bg-studio-input overflow-hidden">
+                <div
+                  onClick={() => navigate(getProjectRoute(project))}
+                  className="relative aspect-[16/9] bg-studio-input overflow-hidden cursor-pointer"
+                >
                   <img
-                    src={film.thumbnail}
-                    alt={film.title}
-                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-500"
+                    src={thumb}
+                    alt={project.project_name}
+                    className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03] ${
+                      project.thumbnail_url ? '' : 'opacity-65'
+                    }`}
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/25" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/25" />
 
                   <span
-                    className={`absolute top-3 left-3 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border backdrop-blur-sm ${badgeClass}`}
+                    className={`absolute top-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border backdrop-blur-sm ${meta.badgeClass}`}
                   >
-                    {badgeText}
+                    {isActiveJob && <Loader2 className="w-3 h-3 animate-spin" />}
+                    {meta.label}
+                    {isActiveJob && latestJob.progress_percent
+                      ? ` · ${latestJob.progress_percent}%`
+                      : ''}
                   </span>
 
                   <span className="absolute bottom-3 right-3 px-2 py-0.5 rounded bg-black/75 font-mono text-[11px] text-white">
-                    {film.duration}
+                    {project.target_duration_minutes}:00
                   </span>
                 </div>
 
                 {/* Body */}
                 <div className="p-4 flex-1 flex flex-col justify-between">
                   <div>
-                    <h3 className="text-sm font-bold text-studio-text">{film.title}</h3>
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm font-bold text-studio-text line-clamp-1">
+                        {project.project_name}
+                      </h3>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingProject(project)
+                            setEditTitle(project.project_name)
+                          }}
+                          title="Rename project"
+                          className="p-1.5 rounded-lg text-studio-muted hover:text-studio-text hover:bg-studio-elevated transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(project)}
+                          disabled={deletingId === project.project_id}
+                          title="Delete project"
+                          className="p-1.5 rounded-lg text-studio-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
                     <p className="text-xs text-studio-muted mt-1">
-                      {t(`collection.styles.${film.style}`)} · {t(`create.tabs.${modeKey}`)}
+                      {project.visual_style} · {project.generation_mode}
                     </p>
+
+                    {project.project_status === 'FAILED' && project.error_message && (
+                      <p className="text-[11px] text-rose-400 mt-1.5 line-clamp-2">
+                        {project.error_message}
+                      </p>
+                    )}
                   </div>
 
                   <div className="mt-4 pt-3.5 border-t border-studio-border flex items-center justify-between gap-2">
-                    <span
-                      className={`font-mono text-[11px] ${
-                        isRendering ? 'text-studio-orange' : 'text-studio-muted'
+                    <span className="font-mono text-[11px] text-studio-muted">{createdStr}</span>
+
+                    <button
+                      type="button"
+                      onClick={() => navigate(getProjectRoute(project))}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                        project.project_status === 'COMPLETED'
+                          ? 'bg-studio-orange hover:bg-studio-orangeHover text-[#090C14]'
+                          : project.project_status === 'FAILED'
+                          ? 'bg-rose-500/15 border border-rose-500/40 text-rose-300 hover:bg-rose-500/25'
+                          : meta.category === 'Needs Review'
+                          ? 'bg-amber-400 hover:bg-amber-300 text-[#090C14]'
+                          : 'bg-studio-elevated border border-studio-border hover:border-studio-borderStrong text-studio-text'
                       }`}
                     >
-                      {isRendering
-                        ? t('collection.etaLeft')
-                        : film.date === 'Draft Ready'
-                        ? t('collection.draftReady')
-                        : film.date}
-                    </span>
-
-                    {isUnlocked && (
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/player/${film.id}`)}
-                        className="px-3.5 py-1.5 rounded-lg bg-studio-orange hover:bg-studio-orangeHover text-[#090C14] text-xs font-bold transition-colors"
-                      >
-                        {t('collection.watchFilm')}
-                      </button>
-                    )}
-
-                    {isPreview && (
-                      <button
-                        type="button"
-                        onClick={() => openUnlockModal(film)}
-                        className="px-3.5 py-1.5 rounded-lg border border-studio-orange/70 bg-studio-orange/10 hover:bg-studio-orange/20 text-studio-orange text-xs font-semibold transition-colors"
-                      >
-                        {t('collection.unlockTokens', { cost: film.unlockCost || 120 })}
-                      </button>
-                    )}
-
-                    {isApproval && (
-                      <button
-                        type="button"
-                        onClick={() => navigate('/create/approval')}
-                        className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#090C14] text-xs font-bold transition-colors"
-                      >
-                        {t('collection.reviewApprove')}
-                      </button>
-                    )}
-
-                    {isRendering && (
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/create/status/${film.id}`)}
-                        className="px-3.5 py-1.5 rounded-lg bg-studio-elevated border border-studio-border hover:border-studio-borderStrong text-studio-text text-xs font-medium transition-colors"
-                      >
-                        {t('collection.viewProgress')}
-                      </button>
-                    )}
+                      {meta.actionLabel}
+                    </button>
                   </div>
                 </div>
               </div>
             )
           })}
+        </div>
+      )}
+
+      {/* Rename Project Modal */}
+      {editingProject && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEditingProject(null)}
+        >
+          <form
+            onSubmit={handleSaveEdit}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] rounded-2xl bg-studio-nav border border-studio-border shadow-studio p-6 space-y-4"
+          >
+            <h2 className="text-lg font-bold text-studio-text">Rename Project</h2>
+            <input
+              type="text"
+              value={editTitle}
+              onChange={(e) => setEditTitle(e.target.value)}
+              required
+              className="studio-input"
+            />
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingProject(null)}
+                className="studio-btn-secondary text-xs px-4 py-2"
+              >
+                {t('common.cancel')}
+              </button>
+              <button type="submit" className="studio-btn-primary text-xs px-5 py-2">
+                Save
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
