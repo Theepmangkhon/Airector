@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  FolderOpen,
   Loader2,
   RefreshCw,
   Save,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react'
 import { useStudio } from '../context/StudioContext'
 import WorkflowStepper from '../components/WorkflowStepper'
+import MediaReferencePickerModal from '../components/MediaReferencePickerModal'
 import {
   approveCharacters,
   getProjectBundle,
@@ -34,6 +36,7 @@ export default function CharacterReviewPage() {
   const [savingId, setSavingId] = useState(null)
   const [approving, setApproving] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
+  const [pickerCharId, setPickerCharId] = useState(null)
 
   const loadBundle = useCallback(async () => {
     try {
@@ -85,6 +88,23 @@ export default function CharacterReviewPage() {
       openFeedback('Save Failed', err.message, 'ERROR')
     } finally {
       setSavingId(null)
+    }
+  }
+
+  const handleSelectLibraryAsset = async (asset) => {
+    if (!pickerCharId || !asset) return
+    try {
+      const res = await updateCharacter(projectId, pickerCharId, {
+        reference_asset_id: asset.asset_id,
+      })
+      setCharacters((prev) =>
+        prev.map((c) => (c.character_id === pickerCharId ? res.character : c))
+      )
+      openFeedback('Reference Linked', `Selected "${asset.asset_name}" from Media Library.`, 'CHARACTER DESIGNER')
+    } catch (err) {
+      openFeedback('Reference Failed', err.message || 'Unable to link reference.', 'ERROR')
+    } finally {
+      setPickerCharId(null)
     }
   }
 
@@ -300,11 +320,21 @@ export default function CharacterReviewPage() {
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-studio-muted">
                       <span>Voice: {char.voice_profile || 'Expressive'}</span>
-                      {char.approval_status === 'APPROVED' && (
-                        <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
-                          <CheckCircle2 className="w-3 h-3" /> Approved
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPickerCharId(char.character_id)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-studio-border hover:border-studio-orange text-studio-text hover:text-studio-orange transition-colors"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          Library Ref
+                        </button>
+                        {char.approval_status === 'APPROVED' && (
+                          <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+                            <CheckCircle2 className="w-3 h-3" /> Approved
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -380,6 +410,18 @@ export default function CharacterReviewPage() {
           })}
         </div>
       )}
+
+      <MediaReferencePickerModal
+        open={Boolean(pickerCharId)}
+        projectId={projectId}
+        title="Select Character Reference Image"
+        category="references/characters"
+        selectedAssetId={
+          characters.find((c) => c.character_id === pickerCharId)?.reference_asset_id || null
+        }
+        onSelect={handleSelectLibraryAsset}
+        onClose={() => setPickerCharId(null)}
+      />
     </div>
   )
 }

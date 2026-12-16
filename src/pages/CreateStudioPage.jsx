@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ChevronDown,
   Eye,
+  FolderOpen,
   Save,
   Shuffle,
   Sparkles,
@@ -14,6 +15,7 @@ import {
 import { FLASH_SURPRISE_SEEDS } from '../data/airectorData'
 import { useStudio } from '../context/StudioContext'
 import HelpTooltip from '../components/HelpTooltip'
+import MediaReferencePickerModal from '../components/MediaReferencePickerModal'
 import {
   createProject,
   getProjectBundle,
@@ -62,6 +64,7 @@ export default function CreateStudioPage() {
       : 'Text to Video'
 
   const [projectTitle, setProjectTitle] = useState('')
+  const [showRefPicker, setShowRefPicker] = useState(false)
   const [aspectRatio, setAspectRatio] = useState(draftProject.aspectRatio || '16:9')
   const [motionPrompt, setMotionPrompt] = useState(
     'A gentle breeze moves her hair as the camera slowly pushes in across the lantern-lit bridge. Soft cinematic light. Keep the character and composition consistent.'
@@ -676,6 +679,16 @@ export default function CreateStudioPage() {
                 <Upload className="w-3.5 h-3.5" />
                 {t('create.uploadReplace')}
               </button>
+              {editProjectId && (
+                <button
+                  type="button"
+                  onClick={() => setShowRefPicker(true)}
+                  className="studio-btn-secondary w-full py-2 text-xs mt-2"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Select from Project Media Library
+                </button>
+              )}
               <p className="text-center text-[11px] text-studio-subtle mt-2">
                 {t('create.uploadHint')}
               </p>
@@ -959,6 +972,21 @@ export default function CreateStudioPage() {
           )}
         </div>
       </div>
+
+      {editProjectId && (
+        <MediaReferencePickerModal
+          open={showRefPicker}
+          projectId={editProjectId}
+          title="Select Scene / Source Reference Image"
+          category="references/scenes"
+          onSelect={(asset) => {
+            if (asset?.file_url || asset?.public_url) {
+              updateDraft({ sourceImage: asset.file_url || asset.public_url })
+            }
+          }}
+          onClose={() => setShowRefPicker(false)}
+        />
+      )}
     </div>
   )
 }

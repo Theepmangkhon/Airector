@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Clapperboard,
   Film,
+  FolderOpen,
   Loader2,
   Pencil,
   RefreshCw,
@@ -374,6 +375,14 @@ export default function MyCollectionPage() {
                         {project.project_name}
                       </h3>
                       <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/projects/${project.project_id}/media`)}
+                          title="Open Project Media Library"
+                          className="p-1.5 rounded-lg text-studio-muted hover:text-studio-orange hover:bg-studio-elevated transition-colors"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => {

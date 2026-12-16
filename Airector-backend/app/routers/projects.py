@@ -15,7 +15,9 @@ from app.services.ai_orchestrator import ai_orchestrator
 from app.services.auth import get_current_user
 from app.services.config_builder import ConfigurationBuilder
 from app.services.db_repository import MEDIA_DIR, db_repo
+from app.services.media_storage_manager import store_project_media
 from app.services.prompt_builder import DynamicPromptGenerator
+from app.services.storage_service import StorageConfigurationError
 
 router = APIRouter(prefix="/api", tags=["projects-workflow"])
 
@@ -30,28 +32,46 @@ def _require_owned_project(project_id: str, user_id: str) -> Dict[str, Any]:
     return project
 
 
-def _save_data_url_asset(project_id: str, media_type: str, prefix: str, data_url: str) -> Dict[str, Any]:
+def _save_data_url_asset(
+    project_id: str,
+    user_id: str,
+    media_type: str,
+    prefix: str,
+    data_url: str,
+) -> Dict[str, Any]:
     if not data_url.startswith("data:image/"):
         raise HTTPException(status_code=400, detail="Invalid image data URL.")
     header, b64 = data_url.split(",", 1)
     mime = header.split(";")[0].replace("data:", "") or "image/png"
     ext = ".jpg" if "jpeg" in mime else ".webp" if "webp" in mime else ".png"
     raw_bytes = base64.b64decode(b64)
-    proj_dir = MEDIA_DIR / project_id
-    proj_dir.mkdir(parents=True, exist_ok=True)
     fname = f"{prefix}_{uuid.uuid4().hex[:8]}{ext}"
-    fpath = proj_dir / fname
-    fpath.write_bytes(raw_bytes)
-    file_url = f"/storage/media/{project_id}/{fname}"
-    return db_repo.create_media_asset(
-        project_id=project_id,
-        media_type=media_type,
-        asset_name=fname,
-        mime_type=mime,
-        object_key=f"media/{project_id}/{fname}",
-        file_url=file_url,
-        file_size_bytes=len(raw_bytes),
-    )
+
+    try:
+        return store_project_media(
+            user_id=user_id,
+            project_id=project_id,
+            data=raw_bytes,
+            original_filename=fname,
+            mime_type=mime,
+            asset_type=media_type,
+        )
+    except StorageConfigurationError:
+        # Preserve local_storage fallback only when MinIO credentials are not yet configured
+        proj_dir = MEDIA_DIR / project_id
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        fpath = proj_dir / fname
+        fpath.write_bytes(raw_bytes)
+        file_url = f"/storage/media/{project_id}/{fname}"
+        return db_repo.create_media_asset(
+            project_id=project_id,
+            media_type=media_type,
+            asset_name=fname,
+            mime_type=mime,
+            object_key=f"media/{project_id}/{fname}",
+            file_url=file_url,
+            file_size_bytes=len(raw_bytes),
+        )
 
 
 @router.post("/config/preview-prompt")
@@ -88,6 +108,7 @@ async def create_project(
     if payload.source_image_data_url:
         asset = _save_data_url_asset(
             project["project_id"],
+            current_user["user_id"],
             "SOURCE_IMAGE",
             "source",
             payload.source_image_data_url,
@@ -216,10 +237,23 @@ async def update_character(
 
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     ref_data_url = updates.pop("reference_image_data_url", None)
+    ref_asset_id = updates.get("reference_asset_id")
     if ref_data_url:
-        asset = _save_data_url_asset(project_id, "CHARACTER_REF", f"char_{character_id}", ref_data_url)
+        asset = _save_data_url_asset(
+            project_id,
+            current_user["user_id"],
+            "CHARACTER_REF",
+            f"char_{character_id}",
+            ref_data_url,
+        )
         updates["reference_asset_id"] = asset["asset_id"]
         updates["reference_image_url"] = asset["file_url"]
+    elif ref_asset_id:
+        asset = db_repo.get_media_asset(ref_asset_id, current_user["user_id"], resolve_presigned=True)
+        if not asset or asset.get("project_id") != project_id:
+            raise HTTPException(status_code=404, detail="Reference media asset not found for this project.")
+        updates["reference_asset_id"] = asset["asset_id"]
+        updates["reference_image_url"] = asset.get("file_url")
 
     updated = db_repo.update_character(character_id, story["story_id"], updates)
     if not updated:

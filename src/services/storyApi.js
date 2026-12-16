@@ -266,3 +266,119 @@ export function deleteAccount(currentPassword) {
     body: JSON.stringify({ current_password: currentPassword }),
   })
 }
+
+// ----------------------------------------------------------------------
+// MINIO PROJECT MEDIA LIBRARY & REFERENCE MANAGEMENT
+// ----------------------------------------------------------------------
+export function getStorageHealth() {
+  return apiRequest('/api/storage/health')
+}
+
+export function listProjectMedia(projectId, { mediaType, category, limit = 24, offset = 0 } = {}) {
+  const params = new URLSearchParams()
+  if (mediaType) params.set('media_type', mediaType)
+  if (category) params.set('category', category)
+  params.set('limit', String(limit))
+  params.set('offset', String(offset))
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/media?${params.toString()}`)
+}
+
+export function getMediaMetadata(assetId) {
+  return apiRequest(`/api/media/${encodeURIComponent(assetId)}`)
+}
+
+export function getMediaDownloadUrl(assetId, { expiresIn, download = false } = {}) {
+  const params = new URLSearchParams()
+  if (expiresIn) params.set('expires_in', String(expiresIn))
+  if (download) params.set('download', 'true')
+  const qs = params.toString()
+  return apiRequest(`/api/media/${encodeURIComponent(assetId)}/download-url${qs ? `?${qs}` : ''}`)
+}
+
+export function deleteMediaAsset(assetId) {
+  return apiRequest(`/api/media/${encodeURIComponent(assetId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function getCharacterReferences(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/references/characters`)
+}
+
+export function getSceneReferences(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/references/scenes`)
+}
+
+async function uploadWithProgress(url, method, formData, onProgress) {
+  const headers = await getAuthHeaders()
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open(method, `${API_BASE_URL}${url}`)
+    Object.entries(headers).forEach(([k, v]) => {
+      xhr.setRequestHeader(k, v)
+    })
+
+    if (xhr.upload && typeof onProgress === 'function') {
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const pct = Math.min(100, Math.round((event.loaded / event.total) * 100))
+          onProgress(pct)
+        }
+      }
+    }
+
+    xhr.onload = () => {
+      let parsed = null
+      try {
+        parsed = JSON.parse(xhr.responseText || 'null')
+      } catch {
+        parsed = null
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (typeof onProgress === 'function') onProgress(100)
+        resolve(parsed)
+      } else {
+        const detail = parsed?.detail
+        const message = typeof detail === 'string'
+          ? detail
+          : Array.isArray(detail)
+            ? detail.map((item) => item.msg || JSON.stringify(item)).join(', ')
+            : `Upload failed (${xhr.status})`
+        reject(new Error(message))
+      }
+    }
+
+    xhr.onerror = () => reject(new Error('Network error during file upload.'))
+    xhr.onabort = () => reject(new Error('Upload was cancelled.'))
+    xhr.send(formData)
+  })
+}
+
+export function uploadProjectMedia(
+  projectId,
+  file,
+  { category, assetType, aspectRatio = '16:9', onProgress } = {}
+) {
+  const formData = new FormData()
+  formData.append('file', file)
+  if (category) formData.append('category', category)
+  if (assetType) formData.append('asset_type', assetType)
+  if (aspectRatio) formData.append('aspect_ratio', aspectRatio)
+  return uploadWithProgress(
+    `/api/projects/${encodeURIComponent(projectId)}/media/upload`,
+    'POST',
+    formData,
+    onProgress
+  )
+}
+
+export function replaceMediaAsset(assetId, file, { onProgress } = {}) {
+  const formData = new FormData()
+  formData.append('file', file)
+  return uploadWithProgress(
+    `/api/media/${encodeURIComponent(assetId)}/replace`,
+    'PUT',
+    formData,
+    onProgress
+  )
+}

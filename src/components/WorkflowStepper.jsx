@@ -7,6 +7,7 @@ const STAGES = [
   { key: 'script', label: '3. Script & Scenes', path: 'script' },
   { key: 'progress', label: '4. Production & Assembly', path: 'progress' },
   { key: 'player', label: '5. Final Film', path: 'player' },
+  { key: 'media', label: 'Media Library', path: 'media' },
 ]
 
 export default function WorkflowStepper({ projectId, activeStage, projectStatus, storyApproved, charsApproved, hasScenes }) {
@@ -18,6 +19,7 @@ export default function WorkflowStepper({ projectId, activeStage, projectStatus,
     if (key === 'script') return Boolean(storyApproved && charsApproved)
     if (key === 'progress') return Boolean(hasScenes || projectStatus === 'GENERATING_SCENES' || projectStatus === 'ASSEMBLING_VIDEO' || projectStatus === 'FAILED' || isCompleted)
     if (key === 'player') return isCompleted
+    if (key === 'media') return true
     return false
   }
 

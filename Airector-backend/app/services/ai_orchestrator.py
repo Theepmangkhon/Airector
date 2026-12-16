@@ -11,8 +11,11 @@ from app.services.ai_agents import (
     AIScriptwriter,
     AIStoryDirector,
 )
-from app.services.db_repository import MEDIA_DIR, db_repo, utc_now
+from app.services.db_repository import db_repo, utc_now
 from app.services.gemini_service import gemini_service
+from app.services.media_storage_manager import replace_project_media, store_project_media
+from app.services.provider_adapters import get_provider_adapter
+from app.services.reference_media_service import reference_media_service
 
 
 class AIOrchestrator:
@@ -129,10 +132,8 @@ class AIOrchestrator:
 
             chars = await AICharacterDesigner.generate(project, story)
 
-            # Attempt optional reference portrait generation for each character via GeminiService;
-            # if image quota is unavailable, keep character profile ready for user review/upload.
-            proj_dir = MEDIA_DIR / project_id
-            proj_dir.mkdir(parents=True, exist_ok=True)
+            # Attempt optional reference portrait generation for each character via GeminiService
+            # and persist to MinIO via MediaStorageManager.
             for idx, c in enumerate(chars):
                 try:
                     portrait_prompt = (
@@ -141,29 +142,27 @@ class AIOrchestrator:
                         f"Appearance: {c['appearance']}. Costume: {c['costume']}. "
                         f"Clean studio neutral backdrop, clear face and full upper-body silhouette, no text."
                     )
-                    img_bytes, mime, _model = await gemini_service.generate_act_illustration(
+                    img_bytes, mime, model_used = await gemini_service.generate_act_illustration(
                         {"characters": []},
                         portrait_prompt,
                     )
                     ext = ".jpg" if "jpeg" in mime else ".png"
                     fname = f"char_{idx + 1}_{uuid.uuid4().hex[:8]}{ext}"
-                    fpath = proj_dir / fname
-                    fpath.write_bytes(img_bytes)
-                    file_url = f"/storage/media/{project_id}/{fname}"
-                    asset = db_repo.create_media_asset(
+                    asset = store_project_media(
+                        user_id=project["user_id"],
                         project_id=project_id,
-                        job_id=job_id,
-                        media_type="CHARACTER_REF",
-                        asset_name=fname,
+                        data=img_bytes,
+                        original_filename=fname,
                         mime_type=mime,
-                        object_key=f"media/{project_id}/{fname}",
-                        file_url=file_url,
-                        file_size_bytes=len(img_bytes),
+                        asset_type="CHARACTER_REF",
+                        job_id=job_id,
                         aspect_ratio="1:1",
+                        metadata={"character_name": c["character_name"], "model": model_used},
                     )
                     c["reference_asset_id"] = asset["asset_id"]
-                    c["reference_image_url"] = file_url
+                    c["reference_image_url"] = asset.get("file_url")
                 except Exception:
+                    c["reference_asset_id"] = None
                     c["reference_image_url"] = None
 
             saved_chars = db_repo.save_characters(story["story_id"], chars)
@@ -331,8 +330,19 @@ class AIOrchestrator:
                 for c in characters
             ]
 
-            proj_dir = MEDIA_DIR / project_id
-            proj_dir.mkdir(parents=True, exist_ok=True)
+            char_refs = reference_media_service.get_character_references(
+                project_id=project_id,
+                user_id=project["user_id"],
+                approved_only=True,
+            )
+            if not char_refs:
+                char_refs = reference_media_service.get_character_references(
+                    project_id=project_id,
+                    user_id=project["user_id"],
+                    approved_only=False,
+                )
+            gemini_adapter = get_provider_adapter("gemini")
+
             total = len(target_scenes)
 
             for idx, sc in enumerate(target_scenes):
@@ -343,6 +353,13 @@ class AIOrchestrator:
                     progress_percent=pct,
                     event_message=f"Generating scene {sc['scene_number']} of {len(scenes)}: {sc['title']}",
                 )
+
+                scene_refs = reference_media_service.get_scene_references(
+                    project_id=project_id,
+                    user_id=project["user_id"],
+                    previous_scene_number=int(sc.get("scene_number") or 1),
+                )
+                adapter_payload = gemini_adapter.prepare_reference_payload(char_refs + scene_refs)
 
                 scene_req = {
                     "act_number": sc["scene_number"],
@@ -360,27 +377,40 @@ class AIOrchestrator:
                     scene_req,
                 )
                 img_bytes, mime, model_used = await gemini_service.generate_act_illustration(
-                    {"characters": char_inputs},
+                    {
+                        "characters": char_inputs,
+                        "reference_parts": adapter_payload["parts"],
+                    },
                     final_prompt,
                 )
                 ext = ".jpg" if "jpeg" in mime else ".png"
                 fname = f"scene_{sc['scene_number']}_{uuid.uuid4().hex[:8]}{ext}"
-                fpath = proj_dir / fname
-                fpath.write_bytes(img_bytes)
-                file_url = f"/storage/media/{project_id}/{fname}"
 
-                asset = db_repo.create_media_asset(
-                    project_id=project_id,
-                    job_id=job_id,
-                    media_type="SCENE_IMAGE",
-                    asset_name=fname,
-                    mime_type=mime,
-                    object_key=f"media/{project_id}/{fname}",
-                    file_url=file_url,
-                    file_size_bytes=len(img_bytes),
-                    aspect_ratio=project.get("aspect_ratio", "16:9"),
-                    metadata={"scene_id": sc["scene_id"], "model": model_used, "prompt": final_prompt},
-                )
+                existing_asset_id = sc.get("image_asset_id")
+                asset = None
+                if existing_asset_id:
+                    asset = replace_project_media(
+                        asset_id=existing_asset_id,
+                        user_id=project["user_id"],
+                        data=img_bytes,
+                        original_filename=fname,
+                        mime_type=mime,
+                        metadata={"scene_id": sc["scene_id"], "model": model_used, "prompt": final_prompt},
+                    )
+                if not asset:
+                    asset = store_project_media(
+                        user_id=project["user_id"],
+                        project_id=project_id,
+                        data=img_bytes,
+                        original_filename=fname,
+                        mime_type=mime,
+                        asset_type="SCENE_IMAGE",
+                        job_id=job_id,
+                        aspect_ratio=project.get("aspect_ratio", "16:9"),
+                        metadata={"scene_id": sc["scene_id"], "model": model_used, "prompt": final_prompt},
+                    )
+
+                file_url = asset.get("file_url")
                 db_repo.update_scene(sc["scene_id"], project_id, {
                     "image_asset_id": asset["asset_id"],
                     "image_url": file_url,
@@ -402,6 +432,15 @@ class AIOrchestrator:
                 output_payload={"produced_scenes": total},
                 event_message="All target scenes produced successfully",
             )
+        except asyncio.CancelledError:
+            db_repo.update_job(
+                job_id,
+                job_status="CANCELLED",
+                error_code="CANCELLED",
+                error_message="Scene production job was cancelled.",
+                event_message="Scene production cancelled",
+            )
+            raise
         except Exception as exc:
             msg = str(exc) or "Scene production failed."
             if target_scene_id:
@@ -454,38 +493,72 @@ class AIOrchestrator:
                 raise RuntimeError("Project not found.")
 
             result = await asyncio.to_thread(AIEditor.assemble, project, scenes)
+            manifest = result["manifest"]
 
             if result["subtitle_asset"]:
                 sub = result["subtitle_asset"]
-                db_repo.create_media_asset(
+                sub_record = store_project_media(
+                    user_id=project["user_id"],
                     project_id=project_id,
+                    data=sub["data"],
+                    original_filename=sub["asset_name"],
+                    mime_type=sub["mime_type"],
+                    category=sub["category"],
+                    asset_type=sub["asset_type"],
+                    media_type=sub["media_type"],
                     job_id=job_id,
-                    **sub,
                 )
+                manifest["subtitle_url"] = sub_record.get("file_url")
+
             if result["audio_asset"]:
                 aud = result["audio_asset"]
-                db_repo.create_media_asset(
+                aud_record = store_project_media(
+                    user_id=project["user_id"],
                     project_id=project_id,
+                    data=aud["data"],
+                    original_filename=aud["asset_name"],
+                    mime_type=aud["mime_type"],
+                    category=aud["category"],
+                    asset_type=aud["asset_type"],
+                    media_type=aud["media_type"],
                     job_id=job_id,
-                    **aud,
                 )
+                manifest["audio_url"] = aud_record.get("file_url")
+
+            mp4_record = None
             if result["mp4_asset"]:
                 mp4 = result["mp4_asset"]
-                db_repo.create_media_asset(
+                mp4_record = store_project_media(
+                    user_id=project["user_id"],
                     project_id=project_id,
+                    data=mp4["data"],
+                    original_filename=mp4["asset_name"],
+                    mime_type=mp4["mime_type"],
+                    category=mp4["category"],
+                    asset_type=mp4["asset_type"],
+                    media_type=mp4["media_type"],
                     job_id=job_id,
                     duration_seconds=result["total_duration_seconds"],
                     aspect_ratio=project.get("aspect_ratio", "16:9"),
-                    **mp4,
                 )
+                manifest["video_url"] = mp4_record.get("file_url")
+
             man = result["manifest_asset"]
-            man_record = db_repo.create_media_asset(
+            import json as _json
+            man_bytes = _json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+            man_record = store_project_media(
+                user_id=project["user_id"],
                 project_id=project_id,
+                data=man_bytes,
+                original_filename=man["asset_name"],
+                mime_type=man["mime_type"],
+                category=man["category"],
+                asset_type=man["asset_type"],
+                media_type=man["media_type"],
                 job_id=job_id,
                 duration_seconds=result["total_duration_seconds"],
                 aspect_ratio=project.get("aspect_ratio", "16:9"),
-                metadata=result["manifest"],
-                **man,
+                metadata=manifest,
             )
 
             # Set thumbnail from first scene or uploaded source if none set yet
@@ -496,9 +569,12 @@ class AIOrchestrator:
                         thumb = sc["image_url"]
                         break
 
+            final_asset = mp4_record or man_record
             db_repo.update_project(project_id, None, {
                 "project_status": "COMPLETED",
                 "thumbnail_url": thumb,
+                "final_video_asset_id": final_asset["asset_id"],
+                "final_video_url": final_asset.get("file_url"),
                 "failed_stage": None,
                 "error_message": None,
                 "completed_at": utc_now(),
@@ -511,6 +587,15 @@ class AIOrchestrator:
                 output_payload={"asset_id": man_record["asset_id"], "total_duration_seconds": result["total_duration_seconds"]},
                 event_message="Final video assembled and stored successfully",
             )
+        except asyncio.CancelledError:
+            db_repo.update_job(
+                job_id,
+                job_status="CANCELLED",
+                error_code="CANCELLED",
+                error_message="Video assembly job was cancelled.",
+                event_message="Video assembly cancelled",
+            )
+            raise
         except Exception as exc:
             msg = str(exc) or "Video assembly failed."
             db_repo.update_project(project_id, None, {

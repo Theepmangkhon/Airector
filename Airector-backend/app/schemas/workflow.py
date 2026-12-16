@@ -66,6 +66,7 @@ class CharacterUpdateInput(BaseModel):
     costume: Optional[str] = None
     voice_profile: Optional[str] = None
     reference_image_data_url: Optional[str] = None
+    reference_asset_id: Optional[str] = None
 
 
 class SceneUpdateInput(BaseModel):

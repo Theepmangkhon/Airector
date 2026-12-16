@@ -7,7 +7,18 @@ dist/
 # Environment variables
 .env
 .env.*
+Airector-backend/.env
+Airector-backend/.env.*
 !.env.example
+!Airector-backend/.env.example
+
+# Local storage & databases
+Airector-backend/storage/
+*.db
+*.sqlite
+*.pem
+*.key
+.pytest_cache/
 
 # Logs
 *.log

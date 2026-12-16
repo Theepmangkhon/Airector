@@ -11,6 +11,8 @@ from urllib.parse import unquote, urlparse
 
 import pg8000.dbapi
 
+from app.services.storage_service import StorageServiceError, storage_service
+
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = BACKEND_ROOT / ".env"
 STORAGE_DIR = BACKEND_ROOT / "storage"
@@ -442,7 +444,7 @@ class DatabaseRepository:
                 return False
 
             cur.execute(
-                "SELECT object_key FROM public.media_assets WHERE project_id = %s",
+                "SELECT object_key, storage_provider FROM public.media_assets WHERE project_id = %s",
                 (project_id,),
             )
             assets = _rows_to_dicts(cur)
@@ -540,7 +542,15 @@ class DatabaseRepository:
 
         for row in assets:
             key = row.get("object_key")
-            if key:
+            provider = row.get("storage_provider") or "local_storage"
+            if not key:
+                continue
+            if provider == "minio":
+                try:
+                    storage_service.delete_object(key)
+                except Exception:
+                    pass
+            else:
                 fpath = STORAGE_DIR / key
                 if fpath.exists() and fpath.is_file():
                     try:
@@ -1557,6 +1567,27 @@ class DatabaseRepository:
             conn.close()
         return recovered
 
+    @staticmethod
+    def _hydrate_media_asset(row: Dict[str, Any], resolve_presigned: bool = True) -> Dict[str, Any]:
+        d = dict(row)
+        meta = _json_load(d.pop("metadata_json", None), {})
+        if not isinstance(meta, dict):
+            meta = {}
+        provider = d.get("storage_provider") or meta.get("storage_provider") or "local_storage"
+        d["storage_provider"] = provider
+        d["metadata"] = meta
+        if provider == "minio" and d.get("object_key"):
+            if resolve_presigned:
+                try:
+                    d["file_url"] = storage_service.generate_presigned_get_url(d["object_key"])
+                except StorageServiceError:
+                    d["file_url"] = None
+            else:
+                d["file_url"] = None
+        else:
+            d["file_url"] = d.get("public_url")
+        return d
+
     def create_media_asset(
         self,
         project_id: str,
@@ -1564,7 +1595,7 @@ class DatabaseRepository:
         asset_name: str,
         mime_type: str,
         object_key: str,
-        file_url: str,
+        file_url: Optional[str],
         file_size_bytes: int,
         job_id: Optional[str] = None,
         duration_seconds: Optional[float] = None,
@@ -1572,12 +1603,22 @@ class DatabaseRepository:
         height: Optional[int] = None,
         aspect_ratio: str = "16:9",
         metadata: Optional[Dict[str, Any]] = None,
+        storage_provider: str = "local_storage",
+        bucket_name: Optional[str] = None,
+        checksum: Optional[str] = None,
+        asset_status: str = "READY",
+        version: int = 1,
     ) -> Dict[str, Any]:
         now = utc_now_dt()
         asset_id = new_id()
         meta = dict(metadata or {})
         meta.setdefault("aspect_ratio", aspect_ratio)
-        meta.setdefault("storage_provider", "local_storage")
+        meta["storage_provider"] = storage_provider
+        resolved_bucket = bucket_name or (
+            storage_service.config.bucket_name if storage_provider == "minio" else "airector-media"
+        )
+        # Never store permanent public URLs for private MinIO objects
+        db_public_url = None if storage_provider == "minio" else file_url
 
         conn = self._connect()
         try:
@@ -1587,13 +1628,15 @@ class DatabaseRepository:
                 INSERT INTO public.media_assets (
                     asset_id, project_id, job_id, media_type, asset_name,
                     mime_type, bucket_name, object_key, public_url,
-                    file_size_bytes, duration_seconds, width, height,
-                    metadata_json, visibility, created_at
+                    file_size_bytes, checksum, duration_seconds, width, height,
+                    metadata_json, visibility, storage_provider, asset_status,
+                    version, created_at, updated_at
                 ) VALUES (
                     %s, %s, %s, %s::public.media_type, %s,
-                    %s, 'airector-media', %s, %s,
                     %s, %s, %s, %s,
-                    %s::jsonb, 'private'::public.asset_visibility, %s
+                    %s, %s, %s, %s, %s,
+                    %s::jsonb, 'private'::public.asset_visibility, %s, %s,
+                    %s, %s, %s
                 )
                 """,
                 (
@@ -1603,42 +1646,229 @@ class DatabaseRepository:
                     _normalize_media_type(media_type),
                     asset_name,
                     mime_type,
+                    resolved_bucket,
                     object_key,
-                    file_url,
+                    db_public_url,
                     int(file_size_bytes),
+                    checksum,
                     duration_seconds,
                     width,
                     height,
                     json.dumps(meta, ensure_ascii=False),
+                    storage_provider,
+                    asset_status,
+                    int(version or 1),
+                    now,
                     now,
                 ),
             )
             conn.commit()
             cur.execute("SELECT * FROM public.media_assets WHERE asset_id = %s", (asset_id,))
-            d = _row_to_dict(cur)
-            d["file_url"] = d.get("public_url")
-            d["metadata"] = _json_load(d.pop("metadata_json", None), {})
-            return d
+            return self._hydrate_media_asset(_row_to_dict(cur), resolve_presigned=True)
         except Exception:
             conn.rollback()
             raise
         finally:
             conn.close()
 
-    def list_project_assets(self, project_id: str) -> List[Dict[str, Any]]:
+    def get_media_asset(
+        self,
+        asset_id: str,
+        user_id: str,
+        resolve_presigned: bool = True,
+    ) -> Optional[Dict[str, Any]]:
         conn = self._connect()
         try:
             cur = conn.cursor()
             cur.execute(
-                "SELECT * FROM public.media_assets WHERE project_id = %s ORDER BY created_at DESC",
-                (project_id,),
+                """
+                SELECT ma.*
+                FROM public.media_assets ma
+                JOIN public.projects p ON p.project_id = ma.project_id
+                WHERE ma.asset_id = %s AND p.user_id = %s
+                """,
+                (asset_id, user_id),
             )
-            res = []
-            for d in _rows_to_dicts(cur):
-                d["file_url"] = d.get("public_url")
-                d["metadata"] = _json_load(d.pop("metadata_json", None), {})
-                res.append(d)
-            return res
+            row = _row_to_dict(cur)
+            if not row:
+                return None
+            return self._hydrate_media_asset(row, resolve_presigned=resolve_presigned)
+        finally:
+            conn.close()
+
+    def update_media_asset(
+        self,
+        asset_id: str,
+        user_id: str,
+        updates: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        allowed = {
+            "asset_name",
+            "mime_type",
+            "bucket_name",
+            "object_key",
+            "public_url",
+            "file_size_bytes",
+            "checksum",
+            "storage_provider",
+            "asset_status",
+            "version",
+            "metadata_json",
+        }
+        fields = {k: v for k, v in updates.items() if k in allowed}
+        if not fields:
+            return self.get_media_asset(asset_id, user_id)
+
+        fields["updated_at"] = utc_now_dt()
+        set_clauses = []
+        params: List[Any] = []
+        for col, val in fields.items():
+            if col == "metadata_json":
+                set_clauses.append("metadata_json = %s::jsonb")
+                params.append(json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else val)
+            else:
+                set_clauses.append(f"{col} = %s")
+                params.append(val)
+
+        params.extend([asset_id, user_id])
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                UPDATE public.media_assets ma
+                SET {', '.join(set_clauses)}
+                FROM public.projects p
+                WHERE ma.project_id = p.project_id
+                  AND ma.asset_id = %s
+                  AND p.user_id = %s
+                RETURNING ma.*
+                """,
+                tuple(params),
+            )
+            row = _row_to_dict(cur)
+            if not row:
+                conn.rollback()
+                return None
+            conn.commit()
+            return self._hydrate_media_asset(row, resolve_presigned=True)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def delete_media_asset(self, asset_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Verify project ownership, clear FK references, delete media_assets row,
+        and return the deleted asset record so storage cleanup happens only after DB confirmation.
+        """
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT ma.*
+                FROM public.media_assets ma
+                JOIN public.projects p ON p.project_id = ma.project_id
+                WHERE ma.asset_id = %s AND p.user_id = %s
+                """,
+                (asset_id, user_id),
+            )
+            row = _row_to_dict(cur)
+            if not row:
+                return None
+
+            cur.execute(
+                "UPDATE public.projects SET source_image_asset_id = NULL WHERE source_image_asset_id = %s",
+                (asset_id,),
+            )
+            cur.execute(
+                "UPDATE public.projects SET final_video_asset_id = NULL WHERE final_video_asset_id = %s",
+                (asset_id,),
+            )
+            cur.execute(
+                "UPDATE public.chapters SET illustration_asset_id = NULL WHERE illustration_asset_id = %s",
+                (asset_id,),
+            )
+            cur.execute(
+                "UPDATE public.characters SET reference_asset_id = NULL, reference_image_url = NULL WHERE reference_asset_id = %s",
+                (asset_id,),
+            )
+            cur.execute(
+                "UPDATE public.scenes SET image_asset_id = NULL, image_url = NULL WHERE image_asset_id = %s",
+                (asset_id,),
+            )
+            cur.execute(
+                "UPDATE public.scenes SET video_asset_id = NULL, video_url = NULL WHERE video_asset_id = %s",
+                (asset_id,),
+            )
+            cur.execute(
+                "UPDATE public.scene_music SET music_asset_id = NULL WHERE music_asset_id = %s",
+                (asset_id,),
+            )
+            cur.execute("DELETE FROM public.video_unlocks WHERE asset_id = %s", (asset_id,))
+            cur.execute("DELETE FROM public.media_assets WHERE asset_id = %s", (asset_id,))
+            conn.commit()
+            return self._hydrate_media_asset(row, resolve_presigned=False)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def count_project_assets(
+        self,
+        project_id: str,
+        media_type: Optional[str] = None,
+        category: Optional[str] = None,
+    ) -> int:
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            sql = "SELECT COUNT(*) FROM public.media_assets WHERE project_id = %s"
+            params: List[Any] = [project_id]
+            if media_type:
+                sql += " AND media_type = %s::public.media_type"
+                params.append(_normalize_media_type(media_type))
+            if category:
+                sql += " AND metadata_json->>'category' = %s"
+                params.append(category)
+            cur.execute(sql, tuple(params))
+            row = cur.fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
+
+    def list_project_assets(
+        self,
+        project_id: str,
+        media_type: Optional[str] = None,
+        category: Optional[str] = None,
+        resolve_presigned: bool = True,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            cur = conn.cursor()
+            sql = "SELECT * FROM public.media_assets WHERE project_id = %s"
+            params: List[Any] = [project_id]
+            if media_type:
+                sql += " AND media_type = %s::public.media_type"
+                params.append(_normalize_media_type(media_type))
+            if category:
+                sql += " AND metadata_json->>'category' = %s"
+                params.append(category)
+            sql += " ORDER BY created_at DESC"
+            if limit is not None:
+                sql += " LIMIT %s OFFSET %s"
+                params.extend([int(limit), max(0, int(offset))])
+            cur.execute(sql, tuple(params))
+            return [
+                self._hydrate_media_asset(d, resolve_presigned=resolve_presigned)
+                for d in _rows_to_dicts(cur)
+            ]
         finally:
             conn.close()
 
@@ -1651,6 +1881,28 @@ class DatabaseRepository:
         scenes = self.get_scenes_with_dialogues(project_id)
         jobs = self.list_project_jobs(project_id)
         assets = self.list_project_assets(project_id)
+
+        asset_url_map = {
+            a["asset_id"]: a.get("file_url")
+            for a in assets
+            if a.get("asset_id") and a.get("file_url")
+        }
+        for ch in characters:
+            ref_id = ch.get("reference_asset_id")
+            if ref_id and ref_id in asset_url_map:
+                ch["reference_image_url"] = asset_url_map[ref_id]
+        for sc in scenes:
+            img_id = sc.get("image_asset_id")
+            if img_id and img_id in asset_url_map:
+                sc["image_url"] = asset_url_map[img_id]
+            vid_id = sc.get("video_asset_id")
+            if vid_id and vid_id in asset_url_map:
+                sc["video_url"] = asset_url_map[vid_id]
+        if project.get("source_image_asset_id") in asset_url_map:
+            project["thumbnail_url"] = asset_url_map[project["source_image_asset_id"]]
+        if project.get("final_video_asset_id") in asset_url_map:
+            project["final_video_url"] = asset_url_map[project["final_video_asset_id"]]
+
         return {
             "project": project,
             "story": story,

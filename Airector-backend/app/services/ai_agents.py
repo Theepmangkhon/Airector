@@ -4,6 +4,7 @@ import math
 import shutil
 import struct
 import subprocess
+import tempfile
 import uuid
 import wave
 from pathlib import Path
@@ -14,9 +15,10 @@ from google.genai import types
 from app.schemas.story_output import StoryOutput
 from app.schemas.workflow import CharacterGenerationOutput, ScriptGenerationOutput
 from app.services.config_builder import ConfigurationBuilder
-from app.services.db_repository import MEDIA_DIR, STORAGE_DIR
+from app.services.db_repository import STORAGE_DIR, db_repo
 from app.services.gemini_service import gemini_service
 from app.services.prompt_builder import DynamicPromptGenerator
+from app.services.storage_service import storage_service
 
 
 class AIStoryDirector:
@@ -283,123 +285,158 @@ class AIEditor:
                 f"Assembled duration ({total_duration:.1f}s) exceeds 115% limit ({max_seconds:.1f}s)."
             )
 
-        proj_dir = MEDIA_DIR / project["project_id"]
-        proj_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="airector_assembly_") as tmp_str:
+            tmp_dir = Path(tmp_str)
 
-        subtitle_asset = None
-        if project.get("subtitle_enabled", True):
-            vtt_content = cls._build_vtt(ordered_scenes)
-            vtt_name = f"subtitles_{uuid.uuid4().hex[:8]}.vtt"
-            vtt_path = proj_dir / vtt_name
-            vtt_path.write_text(vtt_content, encoding="utf-8")
-            subtitle_asset = {
-                "media_type": "SUBTITLE",
-                "asset_name": vtt_name,
-                "mime_type": "text/vtt",
-                "object_key": f"media/{project['project_id']}/{vtt_name}",
-                "file_url": f"/storage/media/{project['project_id']}/{vtt_name}",
-                "file_size_bytes": vtt_path.stat().st_size,
-            }
-
-        audio_asset = None
-        if project.get("music_enabled", True):
-            wav_name = f"soundtrack_{uuid.uuid4().hex[:8]}.wav"
-            wav_path = proj_dir / wav_name
-            wav_size = cls._generate_ambient_wav(wav_path, duration_seconds=16.0)
-            audio_asset = {
-                "media_type": "AUDIO",
-                "asset_name": wav_name,
-                "mime_type": "audio/wav",
-                "object_key": f"media/{project['project_id']}/{wav_name}",
-                "file_url": f"/storage/media/{project['project_id']}/{wav_name}",
-                "file_size_bytes": wav_size,
-            }
-
-        # Optional ffmpeg MP4 render if ffmpeg & scene images exist
-        mp4_asset = None
-        ffmpeg_bin = shutil.which("ffmpeg")
-        scene_image_files = []
-        for sc in ordered_scenes:
-            img_url = sc.get("image_url") or ""
-            if img_url.startswith("/storage/"):
-                cand = STORAGE_DIR / img_url.replace("/storage/", "", 1)
-                if cand.exists():
-                    scene_image_files.append((cand, min(float(sc.get("duration_seconds") or 4.0), 6.0)))
-
-        if ffmpeg_bin and scene_image_files:
-            concat_txt = proj_dir / "concat.txt"
-            lines = []
-            for img_path, dur in scene_image_files:
-                lines.append(f"file '{img_path.as_posix()}'")
-                lines.append(f"duration {dur:.2f}")
-            lines.append(f"file '{scene_image_files[-1][0].as_posix()}'")
-            concat_txt.write_text("\n".join(lines), encoding="utf-8")
-
-            mp4_name = f"final_{uuid.uuid4().hex[:8]}.mp4"
-            mp4_path = proj_dir / mp4_name
-            cmd = [ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-pix_fmt", "yuv420p", str(mp4_path)]
-            try:
-                subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-                if mp4_path.exists():
-                    mp4_asset = {
-                        "media_type": "FINAL_VIDEO",
-                        "asset_name": mp4_name,
-                        "mime_type": "video/mp4",
-                        "object_key": f"media/{project['project_id']}/{mp4_name}",
-                        "file_url": f"/storage/media/{project['project_id']}/{mp4_name}",
-                        "file_size_bytes": mp4_path.stat().st_size,
-                    }
-            except Exception:
-                pass
-
-        # Always persist assembly manifest asset for responsive multi-scene playback
-        manifest = {
-            "project_id": project["project_id"],
-            "project_name": project["project_name"],
-            "aspect_ratio": project.get("aspect_ratio", "16:9"),
-            "visual_style": project.get("visual_style"),
-            "target_duration_minutes": target_minutes,
-            "total_duration_seconds": round(total_duration, 1),
-            "max_duration_seconds": round(max_seconds, 1),
-            "subtitle_enabled": bool(project.get("subtitle_enabled", True)),
-            "music_enabled": bool(project.get("music_enabled", True)),
-            "subtitle_url": subtitle_asset["file_url"] if subtitle_asset else None,
-            "audio_url": audio_asset["file_url"] if audio_asset else None,
-            "video_url": mp4_asset["file_url"] if mp4_asset else None,
-            "scenes": [
-                {
-                    "scene_id": s["scene_id"],
-                    "scene_number": s["scene_number"],
-                    "title": s["title"],
-                    "duration_seconds": s["duration_seconds"],
-                    "start_time_seconds": s.get("start_time_seconds", 0),
-                    "image_url": s.get("image_url"),
-                    "emotion": s.get("emotion"),
-                    "scene_description": s.get("scene_description"),
-                    "dialogues": s.get("dialogues", []),
+            subtitle_asset = None
+            if project.get("subtitle_enabled", True):
+                vtt_content = cls._build_vtt(ordered_scenes)
+                vtt_bytes = vtt_content.encode("utf-8")
+                vtt_name = f"subtitles_{uuid.uuid4().hex[:8]}.vtt"
+                subtitle_asset = {
+                    "media_type": "subtitle",
+                    "asset_type": "SUBTITLE",
+                    "category": "exports",
+                    "asset_name": vtt_name,
+                    "mime_type": "text/vtt",
+                    "data": vtt_bytes,
+                    "file_size_bytes": len(vtt_bytes),
                 }
-                for s in ordered_scenes
-            ],
-        }
-        manifest_name = f"assembly_{uuid.uuid4().hex[:8]}.json"
-        manifest_path = proj_dir / manifest_name
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        manifest_asset = {
-            "media_type": "ASSEMBLY_MANIFEST" if mp4_asset else "FINAL_VIDEO",
-            "asset_name": manifest_name,
-            "mime_type": "application/json",
-            "object_key": f"media/{project['project_id']}/{manifest_name}",
-            "file_url": f"/storage/media/{project['project_id']}/{manifest_name}",
-            "file_size_bytes": manifest_path.stat().st_size,
-        }
+            audio_asset = None
+            if project.get("music_enabled", True):
+                wav_name = f"soundtrack_{uuid.uuid4().hex[:8]}.wav"
+                wav_path = tmp_dir / wav_name
+                cls._generate_ambient_wav(wav_path, duration_seconds=16.0)
+                wav_bytes = wav_path.read_bytes()
+                audio_asset = {
+                    "media_type": "audio",
+                    "asset_type": "AUDIO",
+                    "category": "audio",
+                    "asset_name": wav_name,
+                    "mime_type": "audio/wav",
+                    "data": wav_bytes,
+                    "file_size_bytes": len(wav_bytes),
+                }
 
-        return {
-            "total_duration_seconds": round(total_duration, 1),
-            "max_duration_seconds": round(max_seconds, 1),
-            "subtitle_asset": subtitle_asset,
-            "audio_asset": audio_asset,
-            "mp4_asset": mp4_asset,
-            "manifest_asset": manifest_asset,
-            "manifest": manifest,
-        }
+            # Optional ffmpeg MP4 render if ffmpeg & scene images exist (supports MinIO & legacy local_storage)
+            mp4_asset = None
+            ffmpeg_bin = shutil.which("ffmpeg")
+            scene_image_files = []
+            if ffmpeg_bin:
+                for idx, sc in enumerate(ordered_scenes):
+                    dur = min(float(sc.get("duration_seconds") or 4.0), 6.0)
+                    img_asset_id = sc.get("image_asset_id")
+                    local_img: Optional[Path] = None
+
+                    if img_asset_id:
+                        try:
+                            asset = db_repo.get_media_asset(
+                                img_asset_id,
+                                project["user_id"],
+                                resolve_presigned=False,
+                            )
+                            if asset and asset.get("storage_provider") == "minio" and asset.get("object_key"):
+                                img_bytes = storage_service.download_bytes(asset["object_key"])
+                                ext = Path(asset.get("asset_name") or ".png").suffix or ".png"
+                                local_img = tmp_dir / f"scene_{idx}{ext}"
+                                local_img.write_bytes(img_bytes)
+                            elif asset and asset.get("object_key"):
+                                cand = STORAGE_DIR / asset["object_key"]
+                                if cand.exists():
+                                    local_img = cand
+                        except Exception:
+                            local_img = None
+
+                    if local_img is None:
+                        img_url = sc.get("image_url") or ""
+                        if img_url.startswith("/storage/"):
+                            cand = STORAGE_DIR / img_url.replace("/storage/", "", 1)
+                            if cand.exists():
+                                local_img = cand
+
+                    if local_img is not None:
+                        scene_image_files.append((local_img, dur))
+
+            if ffmpeg_bin and scene_image_files:
+                concat_txt = tmp_dir / "concat.txt"
+                lines = []
+                for img_path, dur in scene_image_files:
+                    lines.append(f"file '{img_path.as_posix()}'")
+                    lines.append(f"duration {dur:.2f}")
+                lines.append(f"file '{scene_image_files[-1][0].as_posix()}'")
+                concat_txt.write_text("\n".join(lines), encoding="utf-8")
+
+                mp4_name = f"final_{uuid.uuid4().hex[:8]}.mp4"
+                mp4_path = tmp_dir / mp4_name
+                cmd = [
+                    ffmpeg_bin, "-y", "-f", "concat", "-safe", "0",
+                    "-i", str(concat_txt), "-pix_fmt", "yuv420p", str(mp4_path),
+                ]
+                try:
+                    subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                    if mp4_path.exists():
+                        mp4_bytes = mp4_path.read_bytes()
+                        mp4_asset = {
+                            "media_type": "video",
+                            "asset_type": "FINAL_VIDEO",
+                            "category": "videos",
+                            "asset_name": mp4_name,
+                            "mime_type": "video/mp4",
+                            "data": mp4_bytes,
+                            "file_size_bytes": len(mp4_bytes),
+                        }
+                except Exception:
+                    pass
+
+            manifest = {
+                "project_id": project["project_id"],
+                "project_name": project["project_name"],
+                "aspect_ratio": project.get("aspect_ratio", "16:9"),
+                "visual_style": project.get("visual_style"),
+                "target_duration_minutes": target_minutes,
+                "total_duration_seconds": round(total_duration, 1),
+                "max_duration_seconds": round(max_seconds, 1),
+                "subtitle_enabled": bool(project.get("subtitle_enabled", True)),
+                "music_enabled": bool(project.get("music_enabled", True)),
+                "subtitle_url": None,
+                "audio_url": None,
+                "video_url": None,
+                "scenes": [
+                    {
+                        "scene_id": s["scene_id"],
+                        "scene_number": s["scene_number"],
+                        "title": s["title"],
+                        "duration_seconds": s["duration_seconds"],
+                        "start_time_seconds": s.get("start_time_seconds", 0),
+                        "image_asset_id": s.get("image_asset_id"),
+                        "image_url": s.get("image_url"),
+                        "emotion": s.get("emotion"),
+                        "scene_description": s.get("scene_description"),
+                        "dialogues": s.get("dialogues", []),
+                    }
+                    for s in ordered_scenes
+                ],
+            }
+            manifest_name = f"assembly_{uuid.uuid4().hex[:8]}.json"
+            manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+
+            manifest_asset = {
+                "media_type": "json",
+                "asset_type": "ASSEMBLY_MANIFEST" if mp4_asset else "FINAL_VIDEO",
+                "category": "exports",
+                "asset_name": manifest_name,
+                "mime_type": "application/json",
+                "data": manifest_bytes,
+                "file_size_bytes": len(manifest_bytes),
+            }
+
+            return {
+                "total_duration_seconds": round(total_duration, 1),
+                "max_duration_seconds": round(max_seconds, 1),
+                "subtitle_asset": subtitle_asset,
+                "audio_asset": audio_asset,
+                "mp4_asset": mp4_asset,
+                "manifest_asset": manifest_asset,
+                "manifest": manifest,
+            }

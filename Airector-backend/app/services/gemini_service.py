@@ -87,6 +87,14 @@ class GeminiService:
         parts: List[types.Part] = []
 
         for char in characters or []:
+            if char.get("reference_bytes"):
+                parts.append(
+                    types.Part.from_bytes(
+                        data=char["reference_bytes"],
+                        mime_type=char.get("reference_mime_type") or "image/png",
+                    )
+                )
+                continue
             ref_url = (char.get("reference_image_url") or "").strip()
             if not ref_url:
                 continue
@@ -157,7 +165,9 @@ class GeminiService:
         req_dict: dict,
         final_prompt: str,
     ) -> Tuple[bytes, str, str]:
-        ref_parts = self._load_reference_parts(req_dict.get("characters") or [])
+        ref_parts = req_dict.get("reference_parts")
+        if ref_parts is None:
+            ref_parts = self._load_reference_parts(req_dict.get("characters") or [])
         contents = [*ref_parts, final_prompt]
 
         candidate_models = []

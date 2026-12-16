@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.routers.account import router as account_router
+from app.routers.media import router as media_router
 from app.routers.projects import router as projects_router
 from app.schemas.act_image import (
     ActImageJobResponse,
@@ -57,6 +58,7 @@ app.add_middleware(
 
 app.include_router(projects_router)
 app.include_router(account_router)
+app.include_router(media_router)
 
 
 @app.get("/")

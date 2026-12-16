@@ -15,6 +15,7 @@ import ProjectStoryPage from './pages/ProjectStoryPage'
 import CharacterReviewPage from './pages/CharacterReviewPage'
 import ScriptReviewPage from './pages/ScriptReviewPage'
 import GenerationStatusPage from './pages/GenerationStatusPage'
+import ProjectMediaLibraryPage from './pages/ProjectMediaLibraryPage'
 import VideoPlayerPage from './pages/VideoPlayerPage'
 import MyCollectionPage from './pages/MyCollectionPage'
 import PlansPage from './pages/PlansPage'
@@ -46,6 +47,7 @@ export default function App() {
             <Route path="/projects/:projectId/characters" element={<CharacterReviewPage />} />
             <Route path="/projects/:projectId/script" element={<ScriptReviewPage />} />
             <Route path="/projects/:projectId/progress" element={<GenerationStatusPage />} />
+            <Route path="/projects/:projectId/media" element={<ProjectMediaLibraryPage />} />
             <Route path="/collection" element={<MyCollectionPage />} />
             <Route path="/player/:id" element={<VideoPlayerPage />} />
             <Route path="/plans" element={<PlansPage />} />
