@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import HelpTooltip from '../components/HelpTooltip'
 import {
   AlertCircle,
   ArrowRight,
@@ -388,15 +389,21 @@ export default function ProjectStoryPage() {
                 <RefreshCw className={`w-3.5 h-3.5 ${regenerating ? 'animate-spin' : ''}`} />
                 {t('approval.regenerateDraft')}
               </button>
-              <button
-                type="button"
-                onClick={handleApproveAndContinue}
-                disabled={approving}
-                className="studio-btn-primary text-xs px-5 py-2.5"
-              >
-                {approving ? 'Starting Character Designer...' : 'Approve Story & Design Characters'}
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleApproveAndContinue}
+                  disabled={approving}
+                  className="studio-btn-primary text-xs px-5 py-2.5"
+                >
+                  {approving ? 'Starting Character Designer...' : 'Approve Story & Design Characters'}
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <HelpTooltip
+                  title="Approve Story & Generate Characters"
+                  content="Locks in the approved plot and launches the AI Character Designer to create consistent cast profiles and visual references."
+                />
+              </div>
             </>
           )}
         </div>

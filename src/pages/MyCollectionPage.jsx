@@ -13,6 +13,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react'
+import HelpTooltip from '../components/HelpTooltip'
 import { useStudio } from '../context/StudioContext'
 import { deleteProject, resolveMediaUrl, updateProject } from '../services/storyApi'
 import { getProjectRoute, getStatusMeta } from '../utils/projectRouting'
@@ -155,8 +156,12 @@ export default function MyCollectionPage() {
       {/* Header + Token Wallet Pill */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-studio-text">
+          <h1 className="text-3xl font-extrabold tracking-tight text-studio-text flex items-center gap-2">
             {t('collection.title')}
+            <HelpTooltip
+              title="My Collection"
+              content="Your saved AI film projects. Click any project to resume from its exact workflow stage, unlock videos permanently, or play completed films."
+            />
           </h1>
           <p className="mt-1.5 text-sm text-studio-muted">{t('collection.subtitle')}</p>
         </div>
@@ -178,6 +183,10 @@ export default function MyCollectionPage() {
               {t('collection.topUp')}
               <ArrowRight className="w-3 h-3" />
             </Link>
+            <HelpTooltip
+              title="Token Wallet & Video Unlock"
+              content="Tokens regenerate automatically over time below capacity and can be spent to permanently unlock full-resolution videos."
+            />
           </div>
 
           <button

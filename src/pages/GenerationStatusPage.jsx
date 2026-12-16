@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import HelpTooltip from '../components/HelpTooltip'
 import {
   AlertCircle,
   CheckCircle2,
@@ -366,15 +367,21 @@ export default function GenerationStatusPage() {
 
           <div className="flex flex-wrap items-center gap-2.5">
             {scenesCount > 0 && !isCompleted && (
-              <button
-                type="button"
-                onClick={handleAssemble}
-                disabled={actionBusy || project.project_status === 'ASSEMBLING_VIDEO'}
-                className="studio-btn-secondary text-xs px-4 py-2.5 border-studio-orange/40"
-              >
-                <Clapperboard className="w-3.5 h-3.5 text-studio-orange" />
-                Assemble Final Video
-              </button>
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleAssemble}
+                  disabled={actionBusy || project.project_status === 'ASSEMBLING_VIDEO'}
+                  className="studio-btn-secondary text-xs px-4 py-2.5 border-studio-orange/40"
+                >
+                  <Clapperboard className="w-3.5 h-3.5 text-studio-orange" />
+                  Assemble Final Video
+                </button>
+                <HelpTooltip
+                  title="Assemble Final Video"
+                  content="Combines all produced scenes in narrative order, adds subtitles/music if enabled, and validates final runtime against the 115% limit."
+                />
+              </div>
             )}
 
             {isCompleted && (

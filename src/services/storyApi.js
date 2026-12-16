@@ -215,3 +215,54 @@ export function resolveMediaUrl(url) {
   }
   return url
 }
+
+// ----------------------------------------------------------------------
+// TOKEN WALLET, ONBOARDING & ACCOUNT DELETION
+// ----------------------------------------------------------------------
+export function getWallet() {
+  return apiRequest('/api/wallet')
+}
+
+export function spendWalletTokens(amount, description, referenceType = 'usage', referenceId = null) {
+  return apiRequest('/api/wallet/spend', {
+    method: 'POST',
+    body: JSON.stringify({
+      amount,
+      description,
+      reference_type: referenceType,
+      reference_id: referenceId,
+    }),
+  })
+}
+
+export function topUpWalletTokens(amount, description) {
+  return apiRequest('/api/wallet/topup', {
+    method: 'POST',
+    body: JSON.stringify({ amount, description }),
+  })
+}
+
+export function switchMembershipPlan(planName) {
+  return apiRequest('/api/wallet/plan', {
+    method: 'POST',
+    body: JSON.stringify({ plan_name: planName }),
+  })
+}
+
+export function getOnboardingStatus() {
+  return apiRequest('/api/account/onboarding')
+}
+
+export function updateOnboardingStatus(completed) {
+  return apiRequest('/api/account/onboarding', {
+    method: 'POST',
+    body: JSON.stringify({ completed: Boolean(completed) }),
+  })
+}
+
+export function deleteAccount(currentPassword) {
+  return apiRequest('/api/account/delete', {
+    method: 'POST',
+    body: JSON.stringify({ current_password: currentPassword }),
+  })
+}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import HelpTooltip from '../components/HelpTooltip'
 import {
   AlertCircle,
   Clapperboard,
@@ -174,15 +175,21 @@ export default function ScriptReviewPage() {
               {busyAction === 'produce' ? 'Starting Scene AI...' : 'Generate Scene Visuals'}
             </button>
 
-            <button
-              type="button"
-              onClick={handleAssembleDirect}
-              disabled={Boolean(busyAction) || overLimit}
-              className="studio-btn-primary text-xs px-5 py-2.5"
-            >
-              <Clapperboard className="w-4 h-4" />
-              {busyAction === 'assemble' ? 'Starting Assembly...' : 'Assemble Final Video'}
-            </button>
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleAssembleDirect}
+                disabled={Boolean(busyAction) || overLimit}
+                className="studio-btn-primary text-xs px-5 py-2.5"
+              >
+                <Clapperboard className="w-4 h-4" />
+                {busyAction === 'assemble' ? 'Starting Assembly...' : 'Assemble Final Video'}
+              </button>
+              <HelpTooltip
+                title="Generate & Assemble Video"
+                content="Produces scene visuals and instructs the AI Editor to combine scenes with optional subtitles and background music into your final short film."
+              />
+            </div>
           </div>
         )}
       </div>

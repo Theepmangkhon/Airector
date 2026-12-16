@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { FLASH_SURPRISE_SEEDS } from '../data/airectorData'
 import { useStudio } from '../context/StudioContext'
+import HelpTooltip from '../components/HelpTooltip'
 import {
   createProject,
   getProjectBundle,
@@ -404,7 +405,7 @@ export default function CreateStudioPage() {
       </div>
 
       {/* Mode Switcher Bar */}
-      <div className="mt-6 studio-card px-2.5 py-2 flex flex-wrap items-center justify-between gap-3">
+      <div data-tour="studio-mode" className="mt-6 studio-card px-2.5 py-2 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {tabItems.map((tab) => {
             const active = activeTab === tab.key
@@ -423,6 +424,10 @@ export default function CreateStudioPage() {
               </button>
             )
           })}
+          <HelpTooltip
+            title="Generation Mode"
+            content="Text to Video creates a film from a text premise; Image to Video animates a reference frame; Flash Generation produces a fast story-driven short."
+          />
         </div>
 
         <span className="font-mono text-[11px] tracking-[0.16em] text-studio-subtle pr-3 hidden sm:inline">
@@ -492,8 +497,12 @@ export default function CreateStudioPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-studio-muted mb-2.5">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-studio-muted mb-2.5">
                 {t('create.modelCategory')}
+                <HelpTooltip
+                  title="Visual Style"
+                  content="Sets the artistic direction across storyboards, characters, and scenes: 3D Cartoon, Niji Style (anime), 2D Cartoon, or Cinematic."
+                />
               </label>
               <div className="flex flex-wrap gap-2">
                 {MODEL_CATEGORIES.map((cat) => (
@@ -513,8 +522,12 @@ export default function CreateStudioPage() {
 
             <div>
               <div className="flex items-center justify-between mb-2.5">
-                <label className="text-xs font-medium text-studio-muted">
+                <label className="text-xs font-medium text-studio-muted flex items-center gap-1.5">
                   {t('create.lengthOfVideo')}
+                  <HelpTooltip
+                    title="Target Duration"
+                    content="Controls total scene pacing and enforces the 115% maximum runtime tolerance."
+                  />
                 </label>
                 <span className="font-mono text-[11px] text-studio-subtle">
                   Max {maxMinutes}m (115%)
@@ -557,8 +570,12 @@ export default function CreateStudioPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-studio-muted mb-2">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-studio-muted mb-2">
                 {t('create.mainCharacter')}
+                <HelpTooltip
+                  title="Main Character"
+                  content="Describe your protagonist's look, traits, and role so the AI Character Designer keeps visual consistency across all Acts and scenes."
+                />
               </label>
               <textarea
                 rows={2}
@@ -569,8 +586,12 @@ export default function CreateStudioPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-studio-muted mb-2">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-studio-muted mb-2">
                 {t('create.keywords')}
+                <HelpTooltip
+                  title="Keywords"
+                  content="Comma-separated themes, settings, or mood keywords woven into the AI story prompt."
+                />
               </label>
               <input
                 type="text"
@@ -581,8 +602,12 @@ export default function CreateStudioPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-studio-muted mb-2.5">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-studio-muted mb-2.5">
                 {t('create.advance')}
+                <HelpTooltip
+                  title="Production Options"
+                  content="Toggle Subtitles, Background Music, and Plot Twist independently. Unselected options are excluded from AI generation."
+                />
               </label>
               <div className="flex flex-wrap items-center gap-4 text-xs text-studio-text">
                 {[
@@ -801,15 +826,21 @@ export default function CreateStudioPage() {
 
               <div className="flex flex-wrap items-center justify-between gap-3 px-1">
                 <span className="text-xs text-studio-muted">{t('create.readyNext')}</span>
-                <button
-                  type="button"
-                  onClick={handleGenerate}
-                  disabled={isSubmitting}
-                  className="studio-btn-primary px-5"
-                >
-                  {isSubmitting ? 'Starting Production...' : t('create.generateNow')}
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+                <div data-tour="studio-generate" className="inline-flex items-center gap-2">
+                  <HelpTooltip
+                    title="Generate Story"
+                    content="Creates your project in Supabase PostgreSQL and launches the AI Story Director to generate your Act-by-Act plot for review."
+                  />
+                  <button
+                    type="button"
+                    onClick={handleGenerate}
+                    disabled={isSubmitting}
+                    className="studio-btn-primary px-5"
+                  >
+                    {isSubmitting ? 'Starting Production...' : t('create.generateNow')}
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               {generationError && (

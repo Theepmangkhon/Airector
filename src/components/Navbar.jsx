@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Clapperboard, User } from 'lucide-react'
 import { useStudio } from '../context/StudioContext'
 import AccountPopover from './AccountPopover'
+import HelpTooltip from './HelpTooltip'
 
 export default function Navbar() {
   const { user, lang, setLang, t } = useStudio()
@@ -47,6 +48,7 @@ export default function Navbar() {
           <nav className="flex items-center gap-5 sm:gap-6 text-[13px] font-medium">
             <Link
               to="/"
+              data-tour="nav-home"
               className={`relative py-1.5 transition-colors ${
                 isHome ? 'text-studio-text' : 'text-studio-muted hover:text-studio-text'
               }`}
@@ -59,6 +61,7 @@ export default function Navbar() {
 
             <Link
               to="/collection"
+              data-tour="nav-collection"
               className={`relative py-1.5 transition-colors ${
                 isCollection ? 'text-studio-text' : 'text-studio-muted hover:text-studio-text'
               }`}
@@ -69,13 +72,20 @@ export default function Navbar() {
               )}
             </Link>
 
-            <Link
-              to="/create/text-to-video"
-              className="hidden sm:inline-flex items-center gap-2 bg-studio-orange hover:bg-studio-orangeHover text-[#090C14] font-semibold text-[13px] px-4 py-2 rounded-lg transition-all active:scale-[0.99]"
-            >
-              <Clapperboard className="w-4 h-4 stroke-[2.2]" />
-              {t('nav.createProject')}
-            </Link>
+            <div className="hidden sm:inline-flex items-center gap-1.5">
+              <Link
+                to="/create/text-to-video"
+                data-tour="nav-create"
+                className="inline-flex items-center gap-2 bg-studio-orange hover:bg-studio-orangeHover text-[#090C14] font-semibold text-[13px] px-4 py-2 rounded-lg transition-all active:scale-[0.99]"
+              >
+                <Clapperboard className="w-4 h-4 stroke-[2.2]" />
+                {t('nav.createProject')}
+              </Link>
+              <HelpTooltip
+                title="Create Project"
+                content="Start a new AI short film project: choose generation mode, visual style, duration, main character, and keywords."
+              />
+            </div>
           </nav>
         </div>
 
@@ -146,7 +156,7 @@ export default function Navbar() {
               </Link>
             </div>
           ) : (
-            <div className="relative" ref={menuRef}>
+            <div className="relative" ref={menuRef} data-tour="nav-account">
               <button
                 type="button"
                 aria-label={t('nav.openAccountMenu')}

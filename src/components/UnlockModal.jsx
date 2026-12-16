@@ -1,5 +1,6 @@
 import { Zap } from 'lucide-react'
 import { useStudio } from '../context/StudioContext'
+import HelpTooltip from './HelpTooltip'
 
 export default function UnlockModal() {
   const { user, unlockModal, closeUnlockModal, confirmUnlockFilm, t } = useStudio()
@@ -32,8 +33,12 @@ export default function UnlockModal() {
         </div>
 
         {/* Title & Subtitle */}
-        <h2 className="text-xl font-bold text-studio-text tracking-tight">
+        <h2 className="text-xl font-bold text-studio-text tracking-tight flex items-center gap-2">
           {t('modals.unlockTitle')}
+          <HelpTooltip
+            title="Video Unlock"
+            content="Tokens are deducted once from your wallet to permanently unlock full-resolution playback and download access for this film."
+          />
         </h2>
         <p className="text-sm text-studio-muted mt-1.5">
           {t('modals.unlockDescPrefix')}{' '}

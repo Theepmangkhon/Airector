@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import HelpTooltip from '../components/HelpTooltip'
 import {
   AlertCircle,
   ArrowRight,
@@ -207,15 +208,21 @@ export default function CharacterReviewPage() {
             Regenerate Cast
           </button>
 
-          <button
-            type="button"
-            onClick={handleApproveAndGenerateScript}
-            disabled={approving || characters.length === 0 || project.project_status === 'GENERATING_CHARACTERS'}
-            className="studio-btn-primary text-xs px-5 py-2.5"
-          >
-            {approving ? 'Starting Scriptwriter...' : 'Approve Characters & Generate Script'}
-            <ArrowRight className="w-4 h-4" />
-          </button>
+          <div className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleApproveAndGenerateScript}
+              disabled={approving || characters.length === 0 || project.project_status === 'GENERATING_CHARACTERS'}
+              className="studio-btn-primary text-xs px-5 py-2.5"
+            >
+              {approving ? 'Starting Scriptwriter...' : 'Approve Characters & Generate Script'}
+              <ArrowRight className="w-4 h-4" />
+            </button>
+            <HelpTooltip
+              title="Approve Characters & Script"
+              content="Saves your approved character designs as references and triggers the AI Scriptwriter to generate timed scenes and dialogue."
+            />
+          </div>
         </div>
       </div>
 

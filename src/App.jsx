@@ -5,6 +5,7 @@ import { StudioProvider } from './context/StudioContext'
 import Navbar from './components/Navbar'
 import UnlockModal from './components/UnlockModal'
 import FeedbackModal from './components/FeedbackModal'
+import OnboardingTutorial from './components/OnboardingTutorial'
 import HomePage from './pages/HomePage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
@@ -57,6 +58,7 @@ export default function App() {
         </main>
         <UnlockModal />
         <FeedbackModal />
+        <OnboardingTutorial />
       </div>
     </StudioProvider>
   )

@@ -1,6 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom'
 import {
   Award,
+  Clock,
   CreditCard,
   Film,
   LogOut,
@@ -9,9 +10,18 @@ import {
   Zap,
 } from 'lucide-react'
 import { useStudio } from '../context/StudioContext'
+import HelpTooltip from './HelpTooltip'
+
+function formatCountdown(totalSeconds) {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
+  const h = String(Math.floor(sec / 3600)).padStart(2, '0')
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0')
+  const s = String(sec % 60).padStart(2, '0')
+  return `${h}:${m}:${s}`
+}
 
 export default function AccountPopover({ onClose }) {
-  const { user, projects, logout, t } = useStudio()
+  const { user, wallet, projects, logout, t } = useStudio()
   const navigate = useNavigate()
 
   const handleNavigate = (path) => {
@@ -57,9 +67,15 @@ export default function AccountPopover({ onClose }) {
           <div className="flex items-center gap-3">
             <Zap className="w-4 h-4 text-amber-400 fill-amber-400 shrink-0" />
             <div>
-              <div className="text-[11px] text-studio-muted">{t('popover.tokenWallet')}</div>
+              <div className="text-[11px] text-studio-muted flex items-center gap-1">
+                <span>{t('popover.tokenWallet')}</span>
+                <HelpTooltip
+                  title="Token Wallet"
+                  content="Shows your available tokens, maximum regeneration capacity, and live cooldown timer for automatic passive token recovery."
+                />
+              </div>
               <div className="font-mono text-base font-bold text-studio-text tracking-tight">
-                {user.tokens.toLocaleString()} {t('common.tokens')}
+                Token: {wallet.balance.toLocaleString()} / {wallet.max_capacity.toLocaleString()}
               </div>
             </div>
           </div>
@@ -71,6 +87,35 @@ export default function AccountPopover({ onClose }) {
             {t('common.topUp')}
           </button>
         </div>
+
+        {/* Cooldown Regeneration Status */}
+        {wallet.regen_enabled && (
+          <div className="mt-3 rounded-lg bg-studio-bg/70 border border-studio-border/80 px-2.5 py-2">
+            {wallet.is_full ? (
+              <div className="text-[11px] font-medium text-emerald-400">
+                Token balance is full.
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-studio-muted flex items-center gap-1">
+                    <Clock className="w-3 h-3 text-studio-orange" />
+                    Next token (+{wallet.regen_amount}) will be added in:
+                  </span>
+                  <span className="font-mono font-semibold text-studio-text">
+                    {formatCountdown(wallet.next_regen_in_seconds)}
+                  </span>
+                </div>
+                <div className="mt-1.5 w-full h-1.5 rounded-full bg-studio-track overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-studio-orange transition-all duration-500"
+                    style={{ width: `${wallet.progress_percent || 0}%` }}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
         <div className="border-t border-studio-border my-3" />
 

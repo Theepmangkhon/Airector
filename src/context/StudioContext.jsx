@@ -2,7 +2,16 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { INITIAL_CARDS, INITIAL_FILMS, INITIAL_TRANSACTIONS } from '../data/airectorData'
 import { createTranslator } from '../i18n/translations'
 import { supabase } from '../lib/supabase'
-import { listProjects } from '../services/storyApi'
+import {
+  deleteAccount as apiDeleteAccount,
+  getOnboardingStatus,
+  getWallet,
+  listProjects,
+  spendWalletTokens,
+  switchMembershipPlan,
+  topUpWalletTokens,
+  updateOnboardingStatus,
+} from '../services/storyApi'
 
 const StudioContext = createContext(null)
 
@@ -109,6 +118,50 @@ export function StudioProvider({ children }) {
   const [projects, setProjects] = useState([])
   const [projectsLoading, setProjectsLoading] = useState(false)
   const [projectsError, setProjectsError] = useState('')
+  const [wallet, setWallet] = useState({
+    balance: 0,
+    max_capacity: 100,
+    regen_enabled: true,
+    regen_amount: 5,
+    regen_interval_seconds: 3600,
+    is_full: false,
+    next_regen_in_seconds: 0,
+    seconds_until_full: 0,
+    progress_percent: 0,
+    plan: 'Free',
+    recent_transactions: [],
+  })
+  const [tutorialOpen, setTutorialOpen] = useState(false)
+  const [onboardingCompleted, setOnboardingCompleted] = useState(() => {
+    try {
+      return localStorage.getItem('airector-onboarding-completed') === 'true'
+    } catch {
+      return false
+    }
+  })
+
+  const applyWalletState = useCallback((w) => {
+    if (!w) return
+    setWallet(w)
+    setUser((prev) => ({
+      ...prev,
+      tokens: Number(w.balance ?? prev.tokens ?? 0),
+      plan: w.plan || prev.plan || 'Free',
+      quotaRemaining: `${Number(w.balance ?? 0)} / ${Number(w.max_capacity ?? 100)} Tokens`,
+      quotaProgress: w.max_capacity ? Math.min(100, Math.round((Number(w.balance ?? 0) / Number(w.max_capacity)) * 100)) : 0,
+    }))
+  }, [])
+
+  const refreshWallet = useCallback(async () => {
+    if (!user.isAuthenticated) return null
+    try {
+      const w = await getWallet()
+      applyWalletState(w)
+      return w
+    } catch {
+      return null
+    }
+  }, [user.isAuthenticated, applyWalletState])
 
   const refreshProjects = useCallback(async () => {
     if (!user.isAuthenticated) {
@@ -134,10 +187,68 @@ export function StudioProvider({ children }) {
   useEffect(() => {
     if (user.isAuthenticated) {
       refreshProjects()
+      refreshWallet()
+      getOnboardingStatus()
+        .then((res) => {
+          const done = Boolean(res?.onboarding_completed)
+          setOnboardingCompleted(done)
+          try {
+            localStorage.setItem('airector-onboarding-completed', done ? 'true' : 'false')
+          } catch {
+            // ignore
+          }
+          if (!done) {
+            setTutorialOpen(true)
+          }
+        })
+        .catch(() => {
+          // Fallback to localStorage if backend temporarily offline
+        })
     } else {
       setProjects([])
     }
-  }, [user.isAuthenticated, refreshProjects])
+  }, [user.isAuthenticated, refreshProjects, refreshWallet])
+
+  // Server-authoritative countdown ticker for Token Wallet UI
+  useEffect(() => {
+    if (!user.isAuthenticated || !wallet.regen_enabled || wallet.is_full) return undefined
+    const timer = setInterval(() => {
+      setWallet((prev) => {
+        if (!prev.regen_enabled || prev.is_full) return prev
+        const nextSec = Math.max(0, Number(prev.next_regen_in_seconds || 0) - 1)
+        const interval = Math.max(1, Number(prev.regen_interval_seconds || 3600))
+        const progress = Math.min(100, Math.max(0, Math.round(((interval - nextSec) / interval) * 100)))
+        if (nextSec === 0) {
+          refreshWallet()
+        }
+        return {
+          ...prev,
+          next_regen_in_seconds: nextSec,
+          progress_percent: progress,
+        }
+      })
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [user.isAuthenticated, wallet.regen_enabled, wallet.is_full, refreshWallet])
+
+  const startTutorial = () => setTutorialOpen(true)
+
+  const completeTutorial = async () => {
+    setTutorialOpen(false)
+    setOnboardingCompleted(true)
+    try {
+      localStorage.setItem('airector-onboarding-completed', 'true')
+    } catch {
+      // ignore
+    }
+    if (user.isAuthenticated) {
+      try {
+        await updateOnboardingStatus(true)
+      } catch {
+        // ignore network errors after closing
+      }
+    }
+  }
   const [transactions, setTransactions] = useState(INITIAL_TRANSACTIONS)
   const [cards, setCards] = useState(INITIAL_CARDS)
   const [promptPayEnabled, setPromptPayEnabled] = useState(false)
@@ -244,7 +355,7 @@ export function StudioProvider({ children }) {
   const openUnlockModal = (film) => setUnlockModal({ open: true, film })
   const closeUnlockModal = () => setUnlockModal({ open: false, film: null })
 
-  const confirmUnlockFilm = (filmId) => {
+  const confirmUnlockFilm = async (filmId) => {
     const target = films.find((f) => f.id === filmId)
     if (!target || target.status === 'Unlocked') {
       closeUnlockModal()
@@ -260,14 +371,35 @@ export function StudioProvider({ children }) {
       )
       return
     }
-    setUser((prev) => ({ ...prev, tokens: prev.tokens - cost }))
+    try {
+      if (user.isAuthenticated) {
+        const updatedWallet = await spendWalletTokens(
+          cost,
+          `Permanent Film Unlock — ${target.title}`,
+          'video_unlock',
+          filmId
+        )
+        applyWalletState(updatedWallet)
+      } else {
+        setUser((prev) => ({ ...prev, tokens: prev.tokens - cost }))
+      }
+    } catch (err) {
+      closeUnlockModal()
+      openFeedback(
+        t('modals.insufficientTitle'),
+        err.message || t('modals.insufficientMsg', { cost, title: target.title }),
+        t('popover.tokenWallet')
+      )
+      return
+    }
+
     setFilms((prev) =>
       prev.map((f) => (f.id === filmId ? { ...f, status: 'Unlocked' } : f))
     )
     const txnId = `TXN-${Math.floor(98500 + Math.random() * 400)}`
     setTransactions((prev) => [
       {
-        date: '2026-12-04',
+        date: new Date().toISOString().slice(0, 10),
         id: txnId,
         description: `Permanent Film Unlock — ${target.title}`,
         method: 'Token Wallet',
@@ -286,12 +418,25 @@ export function StudioProvider({ children }) {
     )
   }
 
-  const topUpTokens = (pkg) => {
-    setUser((prev) => ({ ...prev, tokens: prev.tokens + pkg.tokens }))
+  const topUpTokens = async (pkg) => {
+    try {
+      if (user.isAuthenticated) {
+        const updatedWallet = await topUpWalletTokens(
+          pkg.tokens,
+          `Token Package Top-Up (${pkg.tokens.toLocaleString()} Tokens)`
+        )
+        applyWalletState(updatedWallet)
+      } else {
+        setUser((prev) => ({ ...prev, tokens: prev.tokens + pkg.tokens }))
+      }
+    } catch (err) {
+      openFeedback('Top-Up Failed', err.message || 'Unable to process token top-up.', t('popover.tokenWallet'))
+      return
+    }
     const txnId = `TXN-${Math.floor(98500 + Math.random() * 400)}`
     setTransactions((prev) => [
       {
-        date: '2026-12-04',
+        date: new Date().toISOString().slice(0, 10),
         id: txnId,
         description: `Token Package Top-Up (${pkg.tokens.toLocaleString()} Tokens)`,
         method: promptPayEnabled ? 'PromptPay QR' : 'Visa •••• 4242',
@@ -309,13 +454,52 @@ export function StudioProvider({ children }) {
     )
   }
 
-  const switchPlan = (planId) => {
-    setUser((prev) => ({ ...prev, plan: planId }))
-    openFeedback(
-      t('modals.planActiveTitle', { plan: planId }),
-      t('modals.planActiveMsg', { plan: planId }),
-      t('modals.planUpdatedKicker')
-    )
+  const switchPlan = async (planId) => {
+    try {
+      if (user.isAuthenticated) {
+        const updatedWallet = await switchMembershipPlan(planId)
+        applyWalletState(updatedWallet)
+      } else {
+        setUser((prev) => ({ ...prev, plan: planId }))
+      }
+      openFeedback(
+        t('modals.planActiveTitle', { plan: planId }),
+        t('modals.planActiveMsg', { plan: planId }),
+        t('modals.planUpdatedKicker')
+      )
+    } catch (err) {
+      openFeedback('Plan Update Failed', err.message || 'Unable to switch plan.', t('popover.subscriptionPlan'))
+    }
+  }
+
+  const deleteUserAccount = async (currentPassword) => {
+    const res = await apiDeleteAccount(currentPassword)
+    try {
+      await supabase.auth.signOut()
+    } catch {
+      // Session already revoked on backend
+    }
+    try {
+      localStorage.removeItem('airector-generated-story')
+      localStorage.removeItem('airector-act-drafts')
+      localStorage.removeItem('airector-onboarding-completed')
+    } catch {
+      // ignore
+    }
+    setProjects([])
+    setUser({
+      name: '',
+      quickMenuName: '',
+      email: '',
+      quickMenuEmail: '',
+      initials: 'DR',
+      plan: 'Free',
+      tokens: 0,
+      quotaRemaining: '—',
+      quotaProgress: 0,
+      isAuthenticated: false,
+    })
+    return res
   }
 
   const addCard = ({ holder, number, expiry, setDefault }) => {
@@ -457,6 +641,13 @@ export function StudioProvider({ children }) {
         projectsLoading,
         projectsError,
         refreshProjects,
+        wallet,
+        refreshWallet,
+        tutorialOpen,
+        onboardingCompleted,
+        startTutorial,
+        completeTutorial,
+        deleteUserAccount,
         transactions,
         cards,
         promptPayEnabled,

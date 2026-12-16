@@ -1,13 +1,22 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Check, CircleDot } from 'lucide-react'
+import { Check, CircleDot, Clock, Zap } from 'lucide-react'
 import { SUBSCRIPTION_PLANS, TOKEN_PACKAGES } from '../data/airectorData'
 import { useStudio } from '../context/StudioContext'
+import HelpTooltip from '../components/HelpTooltip'
+
+function formatCountdown(totalSeconds) {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0))
+  const h = String(Math.floor(sec / 3600)).padStart(2, '0')
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0')
+  const s = String(sec % 60).padStart(2, '0')
+  return `${h}:${m}:${s}`
+}
 
 export default function PlansPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
-  const { user, switchPlan, topUpTokens, t } = useStudio()
+  const { user, wallet, switchPlan, topUpTokens, t } = useStudio()
 
   const initialTab = searchParams.get('tab') === 'token' ? 'Token' : 'Subscription'
   const [tab, setTab] = useState(initialTab)
@@ -33,28 +42,79 @@ export default function PlansPage() {
         </p>
 
         {/* Segmented Pill Toggle */}
-        <div className="mt-7 inline-flex items-center rounded-xl bg-studio-card border border-studio-border p-1">
-          {[
-            { id: 'Subscription', label: t('plans.tabSub') },
-            { id: 'Token', label: t('plans.tabToken') },
-          ].map((item) => {
-            const active = tab === item.id
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleTabChange(item.id)}
-                className={`px-5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                  active
-                    ? 'bg-studio-orange text-[#090C14]'
-                    : 'text-studio-muted hover:text-studio-text'
-                }`}
-              >
-                {item.label}
-              </button>
-            )
-          })}
+        <div
+          data-tour="plans-tabs"
+          className="mt-7 inline-flex items-center gap-2"
+        >
+          <div className="inline-flex items-center rounded-xl bg-studio-card border border-studio-border p-1">
+            {[
+              { id: 'Subscription', label: t('plans.tabSub') },
+              { id: 'Token', label: t('plans.tabToken') },
+            ].map((item) => {
+              const active = tab === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleTabChange(item.id)}
+                  className={`px-5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                    active
+                      ? 'bg-studio-orange text-[#090C14]'
+                      : 'text-studio-muted hover:text-studio-text'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              )
+            })}
+          </div>
+          <HelpTooltip
+            title="Membership & Token Top-Ups"
+            content="Compare Free, Plus, and Pro membership benefits or purchase token packages. Monthly grants and purchased tokens stay separate from passive token regeneration."
+          />
         </div>
+
+        {/* Live Token Wallet & Cooldown Status Banner */}
+        {user.isAuthenticated && (
+          <div className="mt-6 rounded-2xl bg-studio-card border border-studio-border p-4 text-left">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Zap className="w-4 h-4 text-amber-400 fill-amber-400 shrink-0" />
+                <div>
+                  <div className="text-[11px] text-studio-muted">Token Wallet ({user.plan} Plan)</div>
+                  <div className="font-mono text-sm font-bold text-studio-text">
+                    Token: {wallet.balance.toLocaleString()} / {wallet.max_capacity.toLocaleString()}
+                  </div>
+                </div>
+              </div>
+
+              {wallet.regen_enabled && (
+                <div className="flex items-center gap-2 text-xs">
+                  {wallet.is_full ? (
+                    <span className="font-medium text-emerald-400">Token balance is full.</span>
+                  ) : (
+                    <span className="text-studio-muted inline-flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-studio-orange" />
+                      Next token (+{wallet.regen_amount}) in{' '}
+                      <span className="font-mono font-bold text-studio-text">
+                        {formatCountdown(wallet.next_regen_in_seconds)}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {wallet.regen_enabled && !wallet.is_full && (
+              <div className="mt-3 w-full h-1.5 rounded-full bg-studio-track overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-studio-orange transition-all duration-500"
+                  style={{ width: `${wallet.progress_percent || 0}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Subscription Cards */}
