@@ -132,6 +132,34 @@ export function approveCharacters(projectId) {
   })
 }
 
+export function regenerateCharacter(projectId, characterId) {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/characters/${encodeURIComponent(characterId)}/regenerate`,
+    { method: 'POST' }
+  )
+}
+
+export function regenerateCharacterImage(projectId, characterId) {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/characters/${encodeURIComponent(characterId)}/regenerate-image`,
+    { method: 'POST' }
+  )
+}
+
+export function regenerateCharacterSpriteSheet(projectId, characterId) {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/characters/${encodeURIComponent(characterId)}/regenerate-sprite-sheet`,
+    { method: 'POST' }
+  )
+}
+
+export function regenerateCharacterReferenceView(projectId, characterId, viewKey) {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/characters/${encodeURIComponent(characterId)}/views/${encodeURIComponent(viewKey)}/regenerate`,
+    { method: 'POST' }
+  )
+}
+
 export function startScriptGeneration(projectId) {
   return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/script/generate`, {
     method: 'POST',
@@ -303,6 +331,36 @@ export function deleteMediaAsset(assetId) {
 
 export function getCharacterReferences(projectId) {
   return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/references/characters`)
+}
+
+export function getProjectCharacterReferences(projectId) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/character-references`)
+}
+
+export function addProjectCharacterReference(projectId, payload) {
+  return apiRequest(`/api/projects/${encodeURIComponent(projectId)}/character-references`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateProjectCharacterReference(projectId, refId, payload) {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/character-references/${encodeURIComponent(refId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  )
+}
+
+export function deleteProjectCharacterReference(projectId, refId) {
+  return apiRequest(
+    `/api/projects/${encodeURIComponent(projectId)}/character-references/${encodeURIComponent(refId)}`,
+    {
+      method: 'DELETE',
+    }
+  )
 }
 
 export function getSceneReferences(projectId) {

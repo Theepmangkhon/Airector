@@ -1,26 +1,18 @@
 from typing import Any, Dict, List
 
+from app.prompts.visual_styles import VISUAL_STYLE_REGISTRY, normalize_visual_style
+
 BASE_SYSTEM_PROMPT = """You are the AI Story Director of Airector, an AI-powered short film production platform.
 Your responsibility is to transform the user's configuration and story idea into a coherent, cinematic short film blueprint.
 Return valid JSON only without Markdown code fences."""
 
+# Sourced from the centralized Visual Style Registry
 STYLE_PROMPT_INSTRUCTIONS = {
-    "Cinematic Style": (
-        "Generate cinematic visuals with realistic lighting, dramatic camera composition, "
-        "film-like color grading, and atmospheric depth."
-    ),
-    "3D Cartoon": (
-        "Generate detailed 3D cartoon visuals with expressive characters, stylized proportions, "
-        "soft volumetric shaders, and consistent 3D visual design."
-    ),
-    "Niji Style": (
-        "Generate anime-inspired visuals with detailed character illustrations, luminous skies, "
-        "clean linework, and expressive painted environments."
-    ),
-    "2D Cartoon": (
-        "Generate hand-crafted 2D animated visuals with bold silhouettes, expressive ink-and-paint linework, "
-        "and painterly theatrical backgrounds."
-    ),
+    "Cinematic Style": VISUAL_STYLE_REGISTRY["Cinematic"].story_instruction,
+    "Cinematic": VISUAL_STYLE_REGISTRY["Cinematic"].story_instruction,
+    "3D Cartoon": VISUAL_STYLE_REGISTRY["3D Cartoon"].story_instruction,
+    "Niji Style": VISUAL_STYLE_REGISTRY["Niji Style"].story_instruction,
+    "2D Cartoon": VISUAL_STYLE_REGISTRY["2D Cartoon"].story_instruction,
     "Other": (
         "Follow the user's own stylistic cues consistently across every chapter and scene."
     ),

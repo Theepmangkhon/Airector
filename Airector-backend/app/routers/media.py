@@ -337,6 +337,13 @@ async def get_character_references(
         if not linked and ref_asset_id:
             linked = db_repo.get_media_asset(ref_asset_id, current_user["user_id"], resolve_presigned=True)
         resolved_url = (linked.get("file_url") if linked else None) or ch.get("reference_image_url")
+
+        sprite_asset_id = ch.get("sprite_sheet_asset_id")
+        linked_sprite = asset_map.get(sprite_asset_id) if sprite_asset_id else None
+        if not linked_sprite and sprite_asset_id:
+            linked_sprite = db_repo.get_media_asset(sprite_asset_id, current_user["user_id"], resolve_presigned=True)
+        resolved_sprite_url = (linked_sprite.get("file_url") if linked_sprite else None) or ch.get("sprite_sheet_image_url")
+
         char_refs.append(
             {
                 "character_id": ch["character_id"],
@@ -345,6 +352,8 @@ async def get_character_references(
                 "approval_status": ch.get("approval_status"),
                 "reference_asset_id": ref_asset_id,
                 "reference_image_url": resolved_url,
+                "sprite_sheet_asset_id": sprite_asset_id,
+                "sprite_sheet_image_url": resolved_sprite_url,
             }
         )
 

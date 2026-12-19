@@ -12,8 +12,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from google.genai import types
 
+from app.schemas.gemini_schemas import (
+    build_gemini_response_schema,
+    build_gemini_schema_dict,
+    log_gemini_schema_error,
+    log_gemini_schema_request,
+)
 from app.schemas.story_output import StoryOutput
 from app.schemas.workflow import CharacterGenerationOutput, ScriptGenerationOutput
+from app.services.ai_guard import ai_usage_tracker, estimate_text_cost_usd, is_dry_run
 from app.services.config_builder import ConfigurationBuilder
 from app.services.db_repository import STORAGE_DIR, db_repo
 from app.services.gemini_service import gemini_service
@@ -25,7 +32,11 @@ class AIStoryDirector:
     """Invokes Gemini LLM with DynamicPromptGenerator to produce structured plot & chapters."""
 
     @staticmethod
-    def _generate_sync(project: Dict[str, Any]) -> Dict[str, Any]:
+    def _generate_sync(
+        project: Dict[str, Any],
+        reference_parts: Optional[List[Any]] = None,
+        character_ref_labels: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         cfg = ConfigurationBuilder.build({
             "project_name": project["project_name"],
             "generation_mode": project["generation_mode"],
@@ -45,19 +56,93 @@ class AIStoryDirector:
         })
         built = DynamicPromptGenerator.build_story_prompt(cfg)
 
-        response = gemini_service.client.models.generate_content(
+        user_prompt = built["user_prompt"]
+        if character_ref_labels:
+            names_list = ", ".join(character_ref_labels)
+            user_prompt += (
+                f"\n\nATTACHED CHARACTER REFERENCE IMAGES ({len(character_ref_labels)}):\n"
+                f"Include and feature ALL of these characters in the story, respecting their visual appearance, "
+                f"facial features, hairstyle, clothing, and style from their attached reference images: {names_list}."
+            )
+
+        contents: Any = [*reference_parts, user_prompt] if reference_parts else user_prompt
+
+        if is_dry_run():
+            ai_usage_tracker.log_call(
+                operation="story_generation",
+                model=gemini_service.model,
+                estimated_cost_usd=0.0,
+                user_id=project.get("user_id"),
+                project_id=project.get("project_id"),
+                status="dry_run",
+                dry_run=True,
+            )
+            return {
+                "story_title": f"[DRY RUN] {project.get('project_name') or 'Untitled'}",
+                "tagline": "Dry-run mode active — no paid Gemini API call was made.",
+                "synopsis": f"Dry-run synopsis for '{project.get('project_name')}' in {project.get('visual_style')} style.",
+                "genre": ["Drama"],
+                "main_theme": "Preview",
+                "world_rules": ["AI_DRY_RUN=true"],
+                "chapters": [
+                    {
+                        "chapter_number": n,
+                        "title": f"Chapter {n} (Dry Run)",
+                        "purpose": "Setup" if n == 1 else "Escalation" if n == 2 else "Resolution",
+                        "summary": "Generated locally without external API charges.",
+                        "key_events": ["No paid API call made"],
+                        "character_development": "None",
+                        "ending_hook": "Next",
+                        "mood": "Mystery",
+                    }
+                    for n in (1, 2, 3)
+                ],
+                "plot_twist_chapter": None,
+                "consistency_notes": ["AI_DRY_RUN=true"],
+                "unresolved_questions": [],
+            }
+
+        ai_usage_tracker.check_daily_limit(estimate_text_cost_usd(gemini_service.model, len(user_prompt), 2000))
+
+        schema_dict = build_gemini_schema_dict(StoryOutput)
+        response_schema = build_gemini_response_schema(StoryOutput)
+        log_gemini_schema_request(
+            stage="story_generation",
             model=gemini_service.model,
-            contents=built["user_prompt"],
-            config=types.GenerateContentConfig(
-                system_instruction=built["system_prompt"],
-                response_mime_type="application/json",
-                response_schema=StoryOutput,
-                temperature=0.8,
-                max_output_tokens=12000,
-            ),
+            schema_name="StoryOutput",
+            schema_dict=schema_dict,
         )
+        try:
+            response = gemini_service.client.models.generate_content(
+                model=gemini_service.model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=built["system_prompt"],
+                    response_mime_type="application/json",
+                    response_schema=response_schema,
+                    temperature=0.8,
+                    max_output_tokens=12000,
+                ),
+            )
+        except Exception as exc:
+            log_gemini_schema_error(
+                stage="story_generation",
+                model=gemini_service.model,
+                schema_name="StoryOutput",
+                schema_dict=schema_dict,
+                error=exc,
+            )
+            raise
         if not response.text:
             raise RuntimeError("AI Story Director returned an empty response.")
+
+        ai_usage_tracker.log_call(
+            operation="story_generation",
+            model=gemini_service.model,
+            estimated_cost_usd=estimate_text_cost_usd(gemini_service.model, len(user_prompt), len(response.text)),
+            user_id=project.get("user_id"),
+            project_id=project.get("project_id"),
+        )
 
         story_obj = StoryOutput.model_validate_json(response.text)
         data = story_obj.model_dump()
@@ -66,16 +151,38 @@ class AIStoryDirector:
         return data
 
     @classmethod
-    async def generate(cls, project: Dict[str, Any]) -> Dict[str, Any]:
-        return await asyncio.to_thread(cls._generate_sync, project)
+    async def generate(
+        cls,
+        project: Dict[str, Any],
+        reference_parts: Optional[List[Any]] = None,
+        character_ref_labels: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        return await asyncio.to_thread(
+            cls._generate_sync,
+            project,
+            reference_parts,
+            character_ref_labels,
+        )
 
 
 class AICharacterDesigner:
     """Designs detailed character profiles grounded in the approved story."""
 
     @staticmethod
-    def _generate_sync(project: Dict[str, Any], story: Dict[str, Any]) -> List[Dict[str, Any]]:
-        prompt = f"""Design 2 to 3 recurring main/supporting characters for this approved AI short film.
+    def _generate_sync(
+        project: Dict[str, Any],
+        story: Dict[str, Any],
+        reference_parts: Optional[List[Any]] = None,
+        character_ref_labels: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        count_hint = (
+            f"Design all {len(character_ref_labels)} characters matching the attached reference images: "
+            + ", ".join(character_ref_labels)
+            + ". Preserve each character's exact name, facial features, hairstyle, clothing, and visual style from their image."
+            if character_ref_labels
+            else "Design 2 to 3 recurring main/supporting characters for this approved AI short film."
+        )
+        prompt = f"""{count_hint}
 Strictly respect the user's Main Character description, Visual Style, and Story Synopsis.
 
 PROJECT STYLE: {project['visual_style']}
@@ -94,24 +201,87 @@ Return JSON matching CharacterGenerationOutput with:
 - costume (distinctive outfit details for visual continuity)
 - voice_profile
 """
-        response = gemini_service.client.models.generate_content(
+        contents: Any = [*reference_parts, prompt] if reference_parts else prompt
+        if is_dry_run():
+            ai_usage_tracker.log_call(
+                operation="character_design",
+                model=gemini_service.model,
+                estimated_cost_usd=0.0,
+                user_id=project.get("user_id"),
+                project_id=project.get("project_id"),
+                status="dry_run",
+                dry_run=True,
+            )
+            labels = character_ref_labels or ["Protagonist (Dry Run)"]
+            return [
+                {
+                    "character_name": lbl,
+                    "role": "LEAD" if idx == 0 else "ALLY",
+                    "personality": "Dry-run placeholder profile.",
+                    "background_story": "Generated locally in AI_DRY_RUN mode.",
+                    "appearance": "Matches reference image in dry-run mode.",
+                    "costume": "Signature outfit.",
+                    "voice_profile": "Balanced",
+                }
+                for idx, lbl in enumerate(labels)
+            ]
+
+        ai_usage_tracker.check_daily_limit(estimate_text_cost_usd(gemini_service.model, len(prompt), 1200))
+        schema_dict = build_gemini_schema_dict(CharacterGenerationOutput)
+        response_schema = build_gemini_response_schema(CharacterGenerationOutput)
+        log_gemini_schema_request(
+            stage="character_design",
             model=gemini_service.model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=CharacterGenerationOutput,
-                temperature=0.7,
-                max_output_tokens=4096,
-            ),
+            schema_name="CharacterGenerationOutput",
+            schema_dict=schema_dict,
         )
+        try:
+            response = gemini_service.client.models.generate_content(
+                model=gemini_service.model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=response_schema,
+                    temperature=0.7,
+                    max_output_tokens=4096,
+                ),
+            )
+        except Exception as exc:
+            log_gemini_schema_error(
+                stage="character_design",
+                model=gemini_service.model,
+                schema_name="CharacterGenerationOutput",
+                schema_dict=schema_dict,
+                error=exc,
+            )
+            raise
         if not response.text:
             raise RuntimeError("AI Character Designer returned an empty response.")
+        ai_usage_tracker.log_call(
+            operation="character_design",
+            model=gemini_service.model,
+            estimated_cost_usd=estimate_text_cost_usd(gemini_service.model, len(prompt), len(response.text)),
+            user_id=project.get("user_id"),
+            project_id=project.get("project_id"),
+        )
         parsed = CharacterGenerationOutput.model_validate_json(response.text)
         return [c.model_dump() for c in parsed.characters]
 
     @classmethod
-    async def generate(cls, project: Dict[str, Any], story: Dict[str, Any]) -> List[Dict[str, Any]]:
-        return await asyncio.to_thread(cls._generate_sync, project, story)
+    async def generate(
+        cls,
+        project: Dict[str, Any],
+        story: Dict[str, Any],
+        reference_parts: Optional[List[Any]] = None,
+        character_ref_labels: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        return await asyncio.to_thread(
+            cls._generate_sync,
+            project,
+            story,
+            reference_parts,
+            character_ref_labels,
+        )
 
 
 class AIScriptwriter:
@@ -168,18 +338,74 @@ For each scene provide:
 - music_mood
 - dialogues (list of character_name, dialogue_text, emotion, delivery_style)
 """
-        response = gemini_service.client.models.generate_content(
+        if is_dry_run():
+            ai_usage_tracker.log_call(
+                operation="script_generation",
+                model=gemini_service.model,
+                estimated_cost_usd=0.0,
+                user_id=project.get("user_id"),
+                project_id=project.get("project_id"),
+                status="dry_run",
+                dry_run=True,
+            )
+            return [
+                {
+                    "scene_number": i + 1,
+                    "chapter_number": 1,
+                    "title": f"Dry Run Scene {i + 1}",
+                    "scene_description": "Generated locally in AI_DRY_RUN mode.",
+                    "location": "Studio",
+                    "duration_seconds": round(target_seconds / 3.0, 1),
+                    "script_content": "Dry run scene beat.",
+                    "emotion": "Neutral",
+                    "action_description": "No paid API call made.",
+                    "camera_angle": "Eye-level",
+                    "camera_shot": "Medium Shot",
+                    "camera_movement": "Static",
+                    "music_mood": "Atmospheric",
+                    "dialogues": [],
+                }
+                for i in range(3)
+            ]
+
+        ai_usage_tracker.check_daily_limit(estimate_text_cost_usd(gemini_service.model, len(prompt), 2500))
+        schema_dict = build_gemini_schema_dict(ScriptGenerationOutput)
+        response_schema = build_gemini_response_schema(ScriptGenerationOutput)
+        log_gemini_schema_request(
+            stage="script_generation",
             model=gemini_service.model,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=ScriptGenerationOutput,
-                temperature=0.7,
-                max_output_tokens=12000,
-            ),
+            schema_name="ScriptGenerationOutput",
+            schema_dict=schema_dict,
         )
+        try:
+            response = gemini_service.client.models.generate_content(
+                model=gemini_service.model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=response_schema,
+                    temperature=0.7,
+                    max_output_tokens=12000,
+                ),
+            )
+        except Exception as exc:
+            log_gemini_schema_error(
+                stage="script_generation",
+                model=gemini_service.model,
+                schema_name="ScriptGenerationOutput",
+                schema_dict=schema_dict,
+                error=exc,
+            )
+            raise
         if not response.text:
             raise RuntimeError("AI Scriptwriter returned an empty response.")
+        ai_usage_tracker.log_call(
+            operation="script_generation",
+            model=gemini_service.model,
+            estimated_cost_usd=estimate_text_cost_usd(gemini_service.model, len(prompt), len(response.text)),
+            user_id=project.get("user_id"),
+            project_id=project.get("project_id"),
+        )
 
         parsed = ScriptGenerationOutput.model_validate_json(response.text)
         scenes = [s.model_dump() for s in parsed.scenes]

@@ -5,24 +5,31 @@ import {
   ChevronDown,
   Eye,
   FolderOpen,
+  Plus,
   Save,
   Shuffle,
   Sparkles,
+  Trash2,
   Upload,
   X,
   Zap,
+  ZoomIn,
 } from 'lucide-react'
 import { FLASH_SURPRISE_SEEDS } from '../data/airectorData'
 import { useStudio } from '../context/StudioContext'
 import HelpTooltip from '../components/HelpTooltip'
 import MediaReferencePickerModal from '../components/MediaReferencePickerModal'
+import CharacterImagePreviewModal from '../components/CharacterImagePreviewModal'
 import {
+  addProjectCharacterReference,
   createProject,
+  deleteProjectCharacterReference,
   getProjectBundle,
   previewDynamicPrompt,
   resolveMediaUrl,
   startStoryGeneration,
   updateProject,
+  updateProjectCharacterReference,
 } from '../services/storyApi'
 import { getProjectRoute, getStatusMeta } from '../utils/projectRouting'
 
@@ -33,6 +40,10 @@ const LENGTH_OPTIONS = ['10 Minute', '30 Minute', '60 Minute']
 const ASPECT_RATIOS = ['16:9', '9:16', '1:1']
 const CAMERA_MOTIONS = ['Auto', 'Pan', 'Zoom in']
 const MOTION_STRENGTHS = ['Subtle', 'Balanced', 'Dynamic']
+const MIN_CHAR_IMAGES = 1
+const MAX_CHAR_IMAGES = 5
+const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const MAX_IMAGE_SIZE_BYTES = 25 * 1024 * 1024
 
 function parseMinutes(lenStr) {
   if (String(lenStr).includes('60')) return 60
@@ -45,7 +56,9 @@ export default function CreateStudioPage() {
   const [searchParams] = useSearchParams()
   const editProjectId = searchParams.get('projectId')
   const navigate = useNavigate()
-  const fileInputRef = useRef(null)
+  const addFileInputRef = useRef(null)
+  const replaceFileInputRefs = useRef({})
+  const uploadLockRef = useRef(false)
 
   const {
     user,
@@ -77,8 +90,21 @@ export default function CreateStudioPage() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [savingDraft, setSavingDraft] = useState(false)
   const [generationError, setGenerationError] = useState('')
+  const [charImageError, setCharImageError] = useState('')
+  const [charUploadBusy, setCharUploadBusy] = useState(false)
+  const [previewCharModal, setPreviewCharModal] = useState({
+    open: false,
+    imageUrl: null,
+    characterName: '',
+    imageType: 'Character Reference Image',
+  })
   const [promptPreview, setPromptPreview] = useState(null)
   const [previewLoading, setPreviewLoading] = useState(false)
+
+  const characterImages = Array.isArray(draftProject.characterImages)
+    ? draftProject.characterImages
+    : []
+  const charLimitReached = characterImages.length >= MAX_CHAR_IMAGES
 
   // Hydrate draft if resuming ?projectId=...
   useEffect(() => {
@@ -89,6 +115,25 @@ export default function CreateStudioPage() {
         if (cancelled || !project) return
         setProjectTitle(project.project_name || '')
         setAspectRatio(project.aspect_ratio || '16:9')
+        const hydratedCharImages = Array.isArray(project.character_references) && project.character_references.length > 0
+          ? project.character_references.map((ref, idx) => ({
+              id: ref.id || `ref-${idx}`,
+              characterName: ref.character_name || `Character ${idx + 1}`,
+              imageUrl: ref.image_url || '',
+              assetId: ref.asset_id || null,
+              isPersisted: true,
+            }))
+          : project.thumbnail_url
+          ? [
+              {
+                id: 'legacy-source-1',
+                characterName: project.main_character_input || 'Character 1',
+                imageUrl: project.thumbnail_url,
+                assetId: project.source_image_asset_id || null,
+                isPersisted: Boolean(project.source_image_asset_id),
+              },
+            ]
+          : []
         createOrUpdateDraftProject({
           mode: project.generation_mode || 'Text to Video',
           style: project.visual_style || 'Cinematic Style',
@@ -104,7 +149,8 @@ export default function CreateStudioPage() {
           motionStrength: project.motion_strength || 'Balanced',
           flashGenre: project.flash_genre || 'Sci-Fi Adventure',
           flashSeed: project.user_prompt || '',
-          sourceImage: project.thumbnail_url || draftProject.sourceImage,
+          sourceImage: hydratedCharImages[0]?.imageUrl || project.thumbnail_url || draftProject.sourceImage,
+          characterImages: hydratedCharImages,
         })
       })
       .catch(() => {})
@@ -122,16 +168,182 @@ export default function CreateStudioPage() {
     else navigate(`/create/flash${q}`)
   }
 
-  const handleImageUpload = (e) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        createOrUpdateDraftProject({ sourceImage: reader.result })
-      }
+  const validateImageFile = (file) => {
+    if (!file) return 'No file selected.'
+    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+      return `Unsupported format "${file.type || 'unknown'}". Please upload PNG, JPG, WEBP, or GIF.`
     }
-    reader.readAsDataURL(file)
+    if (file.size > MAX_IMAGE_SIZE_BYTES) {
+      return 'Image exceeds the maximum allowed size of 25 MB.'
+    }
+    return null
+  }
+
+  const readFileAsDataUrl = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => {
+        if (typeof reader.result === 'string') resolve(reader.result)
+        else reject(new Error('Unable to read image file.'))
+      }
+      reader.onerror = () => reject(new Error('Unable to read image file.'))
+      reader.readAsDataURL(file)
+    })
+
+  const setCharacterImages = (nextList) => {
+    createOrUpdateDraftProject({
+      characterImages: nextList,
+      sourceImage: nextList[0]?.imageUrl || '',
+    })
+  }
+
+  const handleAddCharacterImage = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setCharImageError('')
+
+    if (uploadLockRef.current || charUploadBusy) return
+    if (characterImages.length >= MAX_CHAR_IMAGES) {
+      setCharImageError(`Maximum limit of ${MAX_CHAR_IMAGES} character reference images reached.`)
+      return
+    }
+    const validationErr = validateImageFile(file)
+    if (validationErr) {
+      setCharImageError(validationErr)
+      return
+    }
+
+    uploadLockRef.current = true
+    setCharUploadBusy(true)
+    try {
+      const dataUrl = await readFileAsDataUrl(file)
+      const defaultName = `Character ${characterImages.length + 1}`
+
+      if (editProjectId && user.isAuthenticated) {
+        const res = await addProjectCharacterReference(editProjectId, {
+          character_name: defaultName,
+          image_data_url: dataUrl,
+        })
+        const updated = (res.character_references || []).map((ref, idx) => ({
+          id: ref.id || `ref-${idx}`,
+          characterName: ref.character_name || `Character ${idx + 1}`,
+          imageUrl: ref.image_url || '',
+          assetId: ref.asset_id || null,
+          isPersisted: true,
+        }))
+        setCharacterImages(updated)
+      } else {
+        const nextItem = {
+          id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          characterName: defaultName,
+          imageUrl: dataUrl,
+          assetId: null,
+          isPersisted: false,
+        }
+        setCharacterImages([...characterImages, nextItem])
+      }
+    } catch (err) {
+      setCharImageError(err.message || 'Failed to upload character image.')
+    } finally {
+      uploadLockRef.current = false
+      setCharUploadBusy(false)
+    }
+  }
+
+  const handleReplaceCharacterImage = async (refItem, file) => {
+    if (!file || !refItem) return
+    setCharImageError('')
+
+    if (uploadLockRef.current || charUploadBusy) return
+    const validationErr = validateImageFile(file)
+    if (validationErr) {
+      setCharImageError(validationErr)
+      return
+    }
+
+    uploadLockRef.current = true
+    setCharUploadBusy(true)
+    try {
+      const dataUrl = await readFileAsDataUrl(file)
+      if (editProjectId && user.isAuthenticated && refItem.isPersisted) {
+        const res = await updateProjectCharacterReference(editProjectId, refItem.id, {
+          character_name: refItem.characterName,
+          image_data_url: dataUrl,
+        })
+        const updated = (res.character_references || []).map((ref, idx) => ({
+          id: ref.id || `ref-${idx}`,
+          characterName: ref.character_name || `Character ${idx + 1}`,
+          imageUrl: ref.image_url || '',
+          assetId: ref.asset_id || null,
+          isPersisted: true,
+        }))
+        setCharacterImages(updated)
+      } else {
+        setCharacterImages(
+          characterImages.map((item) =>
+            item.id === refItem.id
+              ? { ...item, imageUrl: dataUrl, assetId: null, isSample: false }
+              : item
+          )
+        )
+      }
+    } catch (err) {
+      setCharImageError(err.message || 'Failed to replace character image.')
+    } finally {
+      uploadLockRef.current = false
+      setCharUploadBusy(false)
+    }
+  }
+
+  const handleRemoveCharacterImage = async (refItem) => {
+    if (!refItem) return
+    setCharImageError('')
+    if (uploadLockRef.current || charUploadBusy) return
+
+    if (editProjectId && user.isAuthenticated && refItem.isPersisted) {
+      uploadLockRef.current = true
+      setCharUploadBusy(true)
+      try {
+        const res = await deleteProjectCharacterReference(editProjectId, refItem.id)
+        const updated = (res.character_references || []).map((ref, idx) => ({
+          id: ref.id || `ref-${idx}`,
+          characterName: ref.character_name || `Character ${idx + 1}`,
+          imageUrl: ref.image_url || '',
+          assetId: ref.asset_id || null,
+          isPersisted: true,
+        }))
+        setCharacterImages(updated)
+      } catch (err) {
+        setCharImageError(err.message || 'Failed to remove character image.')
+      } finally {
+        uploadLockRef.current = false
+        setCharUploadBusy(false)
+      }
+    } else {
+      setCharacterImages(characterImages.filter((item) => item.id !== refItem.id))
+    }
+  }
+
+  const handleCharacterNameChange = (refId, name) => {
+    setCharacterImages(
+      characterImages.map((item) =>
+        item.id === refId ? { ...item, characterName: name } : item
+      )
+    )
+  }
+
+  const handleCharacterNameBlur = async (refItem) => {
+    if (!editProjectId || !user.isAuthenticated || !refItem?.isPersisted) return
+    const trimmed = (refItem.characterName || '').trim()
+    if (!trimmed) return
+    try {
+      await updateProjectCharacterReference(editProjectId, refItem.id, {
+        character_name: trimmed,
+      })
+    } catch (err) {
+      setCharImageError(err.message || 'Unable to save character name.')
+    }
   }
 
   const handleSurprise = () => {
@@ -182,10 +394,26 @@ export default function CreateStudioPage() {
       aspect_ratio: aspectRatio,
       source_image_data_url:
         activeTab === 'Image to Video' &&
-        typeof draftProject.sourceImage === 'string' &&
-        draftProject.sourceImage.startsWith('data:image/')
-          ? draftProject.sourceImage
+        typeof characterImages[0]?.imageUrl === 'string' &&
+        characterImages[0].imageUrl.startsWith('data:image/')
+          ? characterImages[0].imageUrl
           : null,
+      character_images:
+        activeTab === 'Image to Video'
+          ? characterImages.map((item, idx) => ({
+              id: item.id,
+              character_name: (item.characterName || '').trim() || `Character ${idx + 1}`,
+              image_data_url:
+                typeof item.imageUrl === 'string' && item.imageUrl.startsWith('data:image/')
+                  ? item.imageUrl
+                  : null,
+              asset_id: item.assetId || null,
+              image_url:
+                typeof item.imageUrl === 'string' && !item.imageUrl.startsWith('data:image/')
+                  ? item.imageUrl
+                  : null,
+            }))
+          : [],
     }
   }
 
@@ -251,6 +479,18 @@ export default function CreateStudioPage() {
       setGenerationError('Please sign in first to create and save a project.')
       navigate('/login')
       return
+    }
+    if (activeTab === 'Image to Video') {
+      if (characterImages.length < MIN_CHAR_IMAGES) {
+        setCharImageError('Please upload at least 1 character reference image before generating.')
+        setGenerationError('Please upload at least 1 character reference image.')
+        return
+      }
+      if (characterImages.length > MAX_CHAR_IMAGES) {
+        setCharImageError(`Maximum limit of ${MAX_CHAR_IMAGES} character reference images reached.`)
+        setGenerationError(`Maximum ${MAX_CHAR_IMAGES} character images allowed.`)
+        return
+      }
     }
     setIsSubmitting(true)
     setGenerationError('')
@@ -648,49 +888,178 @@ export default function CreateStudioPage() {
         {activeTab === 'Image to Video' && (
           <div className="studio-card p-5 space-y-5">
             <div>
-              <h2 className="text-base font-bold text-studio-text">{t('create.sourceImage')}</h2>
-              <p className="text-xs text-studio-muted mt-1">{t('create.sourceImageSub')}</p>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-studio-text">
+                  Character Reference Images
+                </h2>
+                <span
+                  className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                    charLimitReached
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                      : 'border-studio-border bg-studio-input text-studio-muted'
+                  }`}
+                >
+                  {characterImages.length}/{MAX_CHAR_IMAGES}
+                </span>
+              </div>
+              <p className="text-xs text-studio-muted mt-1">
+                Upload 1–5 character images to include in your story and preserve identity across scenes.
+              </p>
             </div>
 
-            <div className="relative rounded-xl border border-studio-border bg-studio-input overflow-hidden h-[195px] group">
-              <img
-                src={resolveMediaUrl(draftProject.sourceImage) || '/images/sakura-bridge.png'}
-                alt="Source frame"
-                className="w-full h-full object-cover dark:opacity-55 opacity-90 dark:group-hover:opacity-75 group-hover:opacity-100 transition-opacity"
-              />
-              <span className="absolute top-2.5 left-2.5 font-mono text-[10px] font-semibold tracking-wider uppercase px-2 py-1 rounded bg-[#05091A]/85 border border-white/15 text-white">
-                {t('create.sampleImage')}
-              </span>
+            {/* Responsive Thumbnail Grid */}
+            <div className="grid grid-cols-2 gap-3">
+              {characterImages.map((item, idx) => {
+                const resolved = resolveMediaUrl(item.imageUrl)
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-studio-border bg-studio-input/70 p-2 space-y-2"
+                  >
+                    <div className="relative aspect-square rounded-lg overflow-hidden bg-studio-card border border-studio-border group">
+                      {resolved && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewCharModal({
+                              open: true,
+                              imageUrl: resolved,
+                              characterName: item.characterName || `Character ${idx + 1}`,
+                              imageType: 'Character Reference Image',
+                            })
+                          }
+                          aria-label={`Preview ${item.characterName || `Character ${idx + 1}`}`}
+                          className="w-full h-full block cursor-zoom-in"
+                        >
+                          <img
+                            src={resolved}
+                            alt={item.characterName || `Character ${idx + 1}`}
+                            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                          />
+                          <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-md bg-black/65 border border-white/15 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                            <ZoomIn className="w-3.5 h-3.5" />
+                          </span>
+                        </button>
+                      )}
+                      {item.isSample && (
+                        <span className="absolute top-1.5 left-1.5 font-mono text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded bg-[#05091A]/85 border border-white/15 text-white">
+                          Sample
+                        </span>
+                      )}
+                    </div>
+
+                    <input
+                      type="text"
+                      value={item.characterName}
+                      onChange={(e) => handleCharacterNameChange(item.id, e.target.value)}
+                      onBlur={() => handleCharacterNameBlur(item)}
+                      placeholder={`Character ${idx + 1}`}
+                      maxLength={60}
+                      className="studio-input py-1 px-2 text-[11px] font-medium"
+                    />
+
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        ref={(el) => {
+                          if (el) replaceFileInputRefs.current[item.id] = el
+                        }}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        className="hidden"
+                        disabled={charUploadBusy}
+                        onChange={(e) => {
+                          handleReplaceCharacterImage(item, e.target.files?.[0])
+                          e.target.value = ''
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={charUploadBusy}
+                        onClick={() => replaceFileInputRefs.current[item.id]?.click()}
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg border border-studio-border bg-studio-card hover:border-studio-orange text-[10px] font-semibold text-studio-text transition-colors disabled:opacity-50"
+                      >
+                        <Upload className="w-3 h-3" />
+                        Replace
+                      </button>
+                      <button
+                        type="button"
+                        disabled={charUploadBusy}
+                        onClick={() => handleRemoveCharacterImage(item)}
+                        aria-label={`Remove ${item.characterName || `Character ${idx + 1}`}`}
+                        className="px-2 py-1 rounded-lg border border-studio-border bg-studio-card hover:border-rose-500/60 hover:text-rose-400 text-studio-muted transition-colors disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+
+              {/* Add Character Image Tile */}
+              {!charLimitReached && (
+                <button
+                  type="button"
+                  disabled={charUploadBusy || charLimitReached}
+                  onClick={() => addFileInputRef.current?.click()}
+                  className="aspect-square min-h-[150px] rounded-xl border border-dashed border-studio-borderStrong bg-studio-input/40 hover:border-studio-orange hover:bg-studio-orange/5 flex flex-col items-center justify-center gap-1.5 text-studio-muted hover:text-studio-orange transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Plus className="w-6 h-6" />
+                  <span className="text-[11px] font-semibold">
+                    {charUploadBusy ? 'Uploading...' : 'Add Image'}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div>
               <input
-                ref={fileInputRef}
+                ref={addFileInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={handleImageUpload}
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={handleAddCharacterImage}
                 className="hidden"
+                disabled={charLimitReached || charUploadBusy}
               />
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="studio-btn-secondary w-full py-2.5 text-xs"
+                disabled={charLimitReached || charUploadBusy}
+                onClick={() => addFileInputRef.current?.click()}
+                className="studio-btn-secondary w-full py-2.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Upload className="w-3.5 h-3.5" />
-                {t('create.uploadReplace')}
+                <Plus className="w-3.5 h-3.5" />
+                {charUploadBusy
+                  ? 'Uploading Image...'
+                  : charLimitReached
+                  ? `Limit Reached (${MAX_CHAR_IMAGES}/${MAX_CHAR_IMAGES})`
+                  : `Add Character Image (${characterImages.length}/${MAX_CHAR_IMAGES})`}
               </button>
-              {editProjectId && (
+
+              {editProjectId && !charLimitReached && (
                 <button
                   type="button"
                   onClick={() => setShowRefPicker(true)}
+                  disabled={charUploadBusy}
                   className="studio-btn-secondary w-full py-2 text-xs mt-2"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   Select from Project Media Library
                 </button>
               )}
+
+              {charLimitReached && (
+                <p className="mt-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-300 text-center">
+                  Maximum of {MAX_CHAR_IMAGES} character reference images reached. Remove an image to add a different one.
+                </p>
+              )}
+
+              {charImageError && (
+                <p className="mt-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+                  {charImageError}
+                </p>
+              )}
+
               <p className="text-center text-[11px] text-studio-subtle mt-2">
-                {t('create.uploadHint')}
+                PNG, JPG, WEBP, GIF · Max 25 MB each · Min {MIN_CHAR_IMAGES}, Max {MAX_CHAR_IMAGES} images
               </p>
             </div>
 
@@ -977,16 +1346,52 @@ export default function CreateStudioPage() {
         <MediaReferencePickerModal
           open={showRefPicker}
           projectId={editProjectId}
-          title="Select Scene / Source Reference Image"
-          category="references/scenes"
-          onSelect={(asset) => {
-            if (asset?.file_url || asset?.public_url) {
-              updateDraft({ sourceImage: asset.file_url || asset.public_url })
+          title="Select Character Reference Image"
+          category="references/characters"
+          onSelect={async (asset) => {
+            if (!asset) return
+            if (characterImages.length >= MAX_CHAR_IMAGES) {
+              setCharImageError(`Maximum limit of ${MAX_CHAR_IMAGES} character reference images reached.`)
+              return
+            }
+            setCharImageError('')
+            try {
+              const res = await addProjectCharacterReference(editProjectId, {
+                character_name: `Character ${characterImages.length + 1}`,
+                asset_id: asset.asset_id,
+              })
+              const updated = (res.character_references || []).map((ref, idx) => ({
+                id: ref.id || `ref-${idx}`,
+                characterName: ref.character_name || `Character ${idx + 1}`,
+                imageUrl: ref.image_url || '',
+                assetId: ref.asset_id || null,
+                isPersisted: true,
+              }))
+              setCharacterImages(updated)
+            } catch (err) {
+              setCharImageError(err.message || 'Unable to add library image.')
+            } finally {
+              setShowRefPicker(false)
             }
           }}
           onClose={() => setShowRefPicker(false)}
         />
       )}
+
+      <CharacterImagePreviewModal
+        open={previewCharModal.open}
+        imageUrl={previewCharModal.imageUrl}
+        characterName={previewCharModal.characterName}
+        imageType={previewCharModal.imageType}
+        onClose={() =>
+          setPreviewCharModal({
+            open: false,
+            imageUrl: null,
+            characterName: '',
+            imageType: 'Character Reference Image',
+          })
+        }
+      />
     </div>
   )
 }

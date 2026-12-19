@@ -2,6 +2,14 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
+class CharacterImageInput(BaseModel):
+    id: Optional[str] = None
+    character_name: str = ""
+    image_data_url: Optional[str] = None
+    asset_id: Optional[str] = None
+    image_url: Optional[str] = None
+
+
 class ProjectConfigInput(BaseModel):
     project_name: Optional[str] = None
     generation_mode: str = "Text to Video"
@@ -19,6 +27,7 @@ class ProjectConfigInput(BaseModel):
     flash_genre: str = ""
     aspect_ratio: str = "16:9"
     source_image_data_url: Optional[str] = None
+    character_images: List[CharacterImageInput] = Field(default_factory=list)
 
 
 class ProjectUpdateInput(BaseModel):
@@ -67,6 +76,8 @@ class CharacterUpdateInput(BaseModel):
     voice_profile: Optional[str] = None
     reference_image_data_url: Optional[str] = None
     reference_asset_id: Optional[str] = None
+    sprite_sheet_image_data_url: Optional[str] = None
+    sprite_sheet_asset_id: Optional[str] = None
 
 
 class SceneUpdateInput(BaseModel):

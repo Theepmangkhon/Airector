@@ -281,6 +281,15 @@ export function StudioProvider({ children }) {
     cameraMotion: 'Auto',
     motionStrength: 'Balanced',
     sourceImage: '/images/sakura-bridge.png',
+    characterImages: [
+      {
+        id: 'sample-char-1',
+        characterName: 'Character 1',
+        imageUrl: '/images/sakura-bridge.png',
+        assetId: null,
+        isSample: true,
+      },
+    ],
     flashGenre: 'Sci-Fi Adventure',
     flashSeed:
       'A tiny brass clockwork robot discovers a forgotten star-map inside an attic workshop and builds a paper-wing glider to reach the floating lighthouse.',
@@ -323,6 +332,23 @@ export function StudioProvider({ children }) {
       // ignore storage errors
     }
   }, [actDraftsByProject])
+
+  const [characterRefsByProject, setCharacterRefsByProject] = useState(() => {
+    try {
+      const saved = localStorage.getItem('airector-character-refs')
+      return saved ? JSON.parse(saved) : {}
+    } catch {
+      return {}
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('airector-character-refs', JSON.stringify(characterRefsByProject))
+    } catch {
+      // ignore storage errors
+    }
+  }, [characterRefsByProject])
 
   const approvalProjectId = useMemo(() => {
     if (generatedStory?.story_title) {
@@ -663,6 +689,8 @@ export function StudioProvider({ children }) {
         approvalProjectId,
         actDraftsByProject,
         setActDraftsByProject,
+        characterRefsByProject,
+        setCharacterRefsByProject,
         launchProductionFromDraft,
         approveFilm,
         unlockModal,

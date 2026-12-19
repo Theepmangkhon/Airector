@@ -410,9 +410,14 @@ export default function MyCollectionPage() {
                       {project.visual_style} · {project.generation_mode}
                     </p>
 
-                    {project.project_status === 'FAILED' && project.error_message && (
+                    {project.project_status === 'FAILED' && (project.failed_stage || project.error_message) && (
                       <p className="text-[11px] text-rose-400 mt-1.5 line-clamp-2">
-                        {project.error_message}
+                        {project.failed_stage ? (
+                          <span className="font-semibold">
+                            [{project.failed_stage.replace(/_/g, ' ')}]{' '}
+                          </span>
+                        ) : null}
+                        {project.error_message || 'Generation failed.'}
                       </p>
                     )}
                   </div>

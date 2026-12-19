@@ -18,11 +18,20 @@ from app.schemas.story_request import StoryRequest
 from app.schemas.story_output import StoryOutput
 from app.services.act_image_store import STORAGE_DIR, act_image_store
 from app.services.db_repository import db_repo
+from app.services.fal_service import fal_service
 from app.services.gemini_service import gemini_service
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    print(
+        f"[Airector] Active AI providers — "
+        f"Text (Gemini): GEMINI_MODEL={gemini_service.model} | "
+        f"Image/Video (fal.ai): FAL_KEY_SET={fal_service.is_configured()}, "
+        f"Z_IMAGE={fal_service.z_image_url}, "
+        f"VIDEO_I2V={fal_service.video_i2v_url}, "
+        f"VIDEO_T2V={fal_service.video_t2v_url}"
+    )
     recovered = db_repo.recover_stale_jobs_on_startup()
     if recovered:
         print(f"[Airector] Recovered {recovered} interrupted generation job(s) on startup.")
@@ -119,9 +128,11 @@ async def _execute_act_image_job(job_id: str, req_dict: dict) -> None:
             visual_composition=composition_guide,
         )
 
-        image_bytes, mime_type, model_used = await gemini_service.generate_act_illustration(
-            req_dict=req_dict,
-            final_prompt=final_prompt,
+        image_bytes, mime_type, model_used = await fal_service.generate_image(
+            prompt=final_prompt,
+            aspect_ratio=req_dict.get("aspect_ratio") or "16:9",
+            project_id=req_dict.get("project_id"),
+            job_id=job_id,
         )
 
         await act_image_store.mark_completed(

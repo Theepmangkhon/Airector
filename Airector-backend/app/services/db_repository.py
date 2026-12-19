@@ -169,6 +169,7 @@ class DatabaseRepository:
     def __init__(self) -> None:
         MEDIA_DIR.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._has_sprite_cols: Optional[bool] = None
         self._ssl_ctx = ssl.create_default_context()
         self._ssl_ctx.check_hostname = False
         self._ssl_ctx.verify_mode = ssl.CERT_NONE
@@ -221,6 +222,8 @@ class DatabaseRepository:
         d["aspect_ratio"] = cfg.get("aspect_ratio", "16:9")
         d["thumbnail_url"] = cfg.get("thumbnail_url")
         d["failed_stage"] = cfg.get("failed_stage")
+        raw_refs = cfg.get("character_references")
+        d["character_references"] = raw_refs if isinstance(raw_refs, list) else []
         if cfg.get("visual_style"):
             d["visual_style"] = cfg["visual_style"]
         if cfg.get("generation_mode"):
@@ -346,6 +349,7 @@ class DatabaseRepository:
             "keywords", "max_duration_minutes", "negative_prompt", "main_character_input",
             "subtitle_enabled", "music_enabled", "plot_twist_enabled", "camera_motion",
             "motion_strength", "flash_genre", "aspect_ratio", "thumbnail_url", "failed_stage",
+            "character_references",
         }
         direct_keys = {
             "project_name", "description", "target_duration_minutes", "genre", "mood",
@@ -934,11 +938,37 @@ class DatabaseRepository:
     # ------------------------------------------------------------------
     # CHARACTERS
     # ------------------------------------------------------------------
+    def _characters_has_sprite_columns(self, conn=None) -> bool:
+        if self._has_sprite_cols is not None:
+            return self._has_sprite_cols
+        own_conn = conn is None
+        if own_conn:
+            conn = self._connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'characters'
+                  AND column_name IN ('sprite_sheet_asset_id', 'sprite_sheet_image_url')
+                """
+            )
+            count = int(cur.fetchone()[0] or 0)
+            self._has_sprite_cols = count == 2
+            return self._has_sprite_cols
+        except Exception:
+            return False
+        finally:
+            if own_conn and conn is not None:
+                conn.close()
+
     def save_characters(self, story_id: str, characters: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         now = utc_now_dt()
         conn = self._connect()
         try:
             cur = conn.cursor()
+            has_sprite = self._characters_has_sprite_columns(conn)
             cur.execute(
                 """
                 DELETE FROM public.dialogues
@@ -957,36 +987,72 @@ class DatabaseRepository:
             cur.execute("DELETE FROM public.characters WHERE story_id = %s", (story_id,))
             for ch in characters:
                 char_id = new_id()
-                cur.execute(
-                    """
-                    INSERT INTO public.characters (
-                        character_id, story_id, character_name, role,
-                        personality, background_story, appearance, costume,
-                        visual_features, reference_asset_id, reference_image_url,
-                        approval_status, current_version, created_at, updated_at
-                    ) VALUES (
-                        %s, %s, %s, %s,
-                        %s, %s, %s, %s,
-                        %s, %s, %s,
-                        'pending'::public.approval_status, 1, %s, %s
+                if has_sprite:
+                    cur.execute(
+                        """
+                        INSERT INTO public.characters (
+                            character_id, story_id, character_name, role,
+                            personality, background_story, appearance, costume,
+                            visual_features, reference_asset_id, reference_image_url,
+                            sprite_sheet_asset_id, sprite_sheet_image_url,
+                            approval_status, current_version, created_at, updated_at
+                        ) VALUES (
+                            %s, %s, %s, %s,
+                            %s, %s, %s, %s,
+                            %s, %s, %s,
+                            %s, %s,
+                            'pending'::public.approval_status, 1, %s, %s
+                        )
+                        """,
+                        (
+                            char_id,
+                            story_id,
+                            ch.get("character_name") or ch.get("name") or "Character",
+                            ch.get("role", "LEAD"),
+                            ch.get("personality", ""),
+                            ch.get("background_story", ""),
+                            ch.get("appearance", ""),
+                            ch.get("costume", ""),
+                            ch.get("voice_profile", ""),
+                            ch.get("reference_asset_id"),
+                            ch.get("reference_image_url"),
+                            ch.get("sprite_sheet_asset_id"),
+                            ch.get("sprite_sheet_image_url"),
+                            now,
+                            now,
+                        ),
                     )
-                    """,
-                    (
-                        char_id,
-                        story_id,
-                        ch.get("character_name") or ch.get("name") or "Character",
-                        ch.get("role", "LEAD"),
-                        ch.get("personality", ""),
-                        ch.get("background_story", ""),
-                        ch.get("appearance", ""),
-                        ch.get("costume", ""),
-                        ch.get("voice_profile", ""),
-                        ch.get("reference_asset_id"),
-                        ch.get("reference_image_url"),
-                        now,
-                        now,
-                    ),
-                )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO public.characters (
+                            character_id, story_id, character_name, role,
+                            personality, background_story, appearance, costume,
+                            visual_features, reference_asset_id, reference_image_url,
+                            approval_status, current_version, created_at, updated_at
+                        ) VALUES (
+                            %s, %s, %s, %s,
+                            %s, %s, %s, %s,
+                            %s, %s, %s,
+                            'pending'::public.approval_status, 1, %s, %s
+                        )
+                        """,
+                        (
+                            char_id,
+                            story_id,
+                            ch.get("character_name") or ch.get("name") or "Character",
+                            ch.get("role", "LEAD"),
+                            ch.get("personality", ""),
+                            ch.get("background_story", ""),
+                            ch.get("appearance", ""),
+                            ch.get("costume", ""),
+                            ch.get("voice_profile", ""),
+                            ch.get("reference_asset_id"),
+                            ch.get("reference_image_url"),
+                            now,
+                            now,
+                        ),
+                    )
             conn.commit()
         except Exception:
             conn.rollback()
@@ -1007,6 +1073,8 @@ class DatabaseRepository:
             for r in rows:
                 r["approval_status"] = str(r.get("approval_status") or "pending").upper()
                 r["voice_profile"] = r.get("visual_features") or ""
+                r.setdefault("sprite_sheet_asset_id", None)
+                r.setdefault("sprite_sheet_image_url", None)
             return rows
         finally:
             conn.close()
@@ -1016,26 +1084,35 @@ class DatabaseRepository:
             "character_name", "role", "personality", "background_story",
             "appearance", "costume", "reference_asset_id", "reference_image_url",
         }
-        fields: List[str] = []
-        values: List[Any] = []
-        for k, v in updates.items():
-            if k == "voice_profile":
-                fields.append("visual_features = %s")
-                values.append(v)
-            elif k == "approval_status":
-                fields.append("approval_status = %s::public.approval_status")
-                values.append(_normalize_approval(v))
-            elif k in allowed:
-                fields.append(f"{k} = %s")
-                values.append(v)
-        if not fields:
-            return None
-
-        fields.append("updated_at = %s")
-        values.extend([utc_now_dt(), character_id, story_id])
-
+        sprite_allowed = {"sprite_sheet_asset_id", "sprite_sheet_image_url"}
         conn = self._connect()
         try:
+            has_sprite = self._characters_has_sprite_columns(conn)
+            if has_sprite:
+                allowed = allowed | sprite_allowed
+
+            fields: List[str] = []
+            values: List[Any] = []
+            for k, v in updates.items():
+                if k == "voice_profile":
+                    fields.append("visual_features = %s")
+                    values.append(v)
+                elif k == "approval_status":
+                    fields.append("approval_status = %s::public.approval_status")
+                    values.append(_normalize_approval(v))
+                elif k in allowed:
+                    fields.append(f"{k} = %s")
+                    values.append(v)
+            if not fields:
+                if any(k in sprite_allowed for k in updates) and not has_sprite:
+                    raise RuntimeError(
+                        "Database migration 005_character_sprite_sheet_and_project_refs.sql has not been applied yet."
+                    )
+                return None
+
+            fields.append("updated_at = %s")
+            values.extend([utc_now_dt(), character_id, story_id])
+
             cur = conn.cursor()
             cur.execute(
                 f"UPDATE public.characters SET {', '.join(fields)} WHERE character_id = %s AND story_id = %s",
@@ -1050,6 +1127,8 @@ class DatabaseRepository:
             if row:
                 row["approval_status"] = str(row.get("approval_status") or "pending").upper()
                 row["voice_profile"] = row.get("visual_features") or ""
+                row.setdefault("sprite_sheet_asset_id", None)
+                row.setdefault("sprite_sheet_image_url", None)
             return row
         except Exception:
             conn.rollback()
@@ -1213,8 +1292,22 @@ class DatabaseRepository:
                     )
 
             conn.commit()
-        except Exception:
+        except Exception as exc:
             conn.rollback()
+            err_text = str(exc)
+            if "22001" in err_text or "value too long" in err_text:
+                import logging
+
+                logger = logging.getLogger(__name__)
+                lengths = {
+                    "scene_count": len(scenes_data or []),
+                    "max_title_len": max((len(str(s.get("title") or "")) for s in (scenes_data or [])), default=0),
+                    "max_location_len": max((len(str(s.get("location") or "")) for s in (scenes_data or [])), default=0),
+                    "max_emotion_len": max((len(str(s.get("emotion") or "")) for s in (scenes_data or [])), default=0),
+                    "max_camera_angle_len": max((len(str(s.get("camera_angle") or "")) for s in (scenes_data or [])), default=0),
+                    "max_camera_shot_len": max((len(str(s.get("camera_shot") or "")) for s in (scenes_data or [])), default=0),
+                }
+                logger.error("save_scenes_and_dialogues string-length error | project_id=%s | lengths=%s | error=%s", project_id, lengths, err_text)
             raise
         finally:
             conn.close()
@@ -1891,6 +1984,40 @@ class DatabaseRepository:
             ref_id = ch.get("reference_asset_id")
             if ref_id and ref_id in asset_url_map:
                 ch["reference_image_url"] = asset_url_map[ref_id]
+            sprite_id = ch.get("sprite_sheet_asset_id")
+            if sprite_id and sprite_id in asset_url_map:
+                ch["sprite_sheet_image_url"] = asset_url_map[sprite_id]
+
+            # Hydrate individual 6-view turnaround assets from media_assets metadata
+            # Never count the original portrait as a completed reference view.
+            cid = ch.get("character_id")
+            cname = str(ch.get("character_name") or "").strip().lower()
+            views_map: Dict[str, Dict[str, Any]] = {}
+            for a in assets:
+                if ref_id and a.get("asset_id") == ref_id:
+                    continue
+                meta = a.get("metadata") or {}
+                if not isinstance(meta, dict):
+                    continue
+                if meta.get("reference_type") in {"character_portrait", "character_reference", "character_reference_sheet"}:
+                    continue
+                vkey = meta.get("view_key")
+                if not vkey:
+                    continue
+                meta_cid = meta.get("character_id")
+                meta_cname = str(meta.get("character_name") or "").strip().lower()
+                if (meta_cid and meta_cid == cid) or (not meta_cid and cname and meta_cname == cname):
+                    prev = views_map.get(vkey)
+                    if not prev or str(a.get("created_at") or "") >= str(prev.get("created_at") or ""):
+                        views_map[vkey] = {
+                            "view_key": vkey,
+                            "asset_id": a["asset_id"],
+                            "image_url": a.get("file_url"),
+                            "reference_type": meta.get("reference_type") or f"character_reference_{vkey}",
+                            "status": "completed",
+                            "created_at": a.get("created_at"),
+                        }
+            ch["reference_views"] = views_map
         for sc in scenes:
             img_id = sc.get("image_asset_id")
             if img_id and img_id in asset_url_map:
@@ -1902,6 +2029,16 @@ class DatabaseRepository:
             project["thumbnail_url"] = asset_url_map[project["source_image_asset_id"]]
         if project.get("final_video_asset_id") in asset_url_map:
             project["final_video_url"] = asset_url_map[project["final_video_asset_id"]]
+        resolved_refs = []
+        for item in project.get("character_references") or []:
+            if not isinstance(item, dict):
+                continue
+            entry = dict(item)
+            aid = entry.get("asset_id")
+            if aid and aid in asset_url_map:
+                entry["image_url"] = asset_url_map[aid]
+            resolved_refs.append(entry)
+        project["character_references"] = resolved_refs
 
         return {
             "project": project,

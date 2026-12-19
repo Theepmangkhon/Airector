@@ -152,7 +152,10 @@ class ReferenceMediaService:
                 continue
 
             name = ch.get("character_name") or "Character"
+
+            # 1. Character Reference Image (primary appearance)
             ref_asset_id = ch.get("reference_asset_id")
+            loaded_primary = False
             if ref_asset_id:
                 try:
                     refs.append(
@@ -164,25 +167,125 @@ class ReferenceMediaService:
                             role="character",
                         )
                     )
-                    continue
+                    loaded_primary = True
                 except ReferenceMediaError:
                     pass
 
-            # Legacy URL fallback
-            legacy = self._load_legacy_url_bytes(ch.get("reference_image_url") or "", name)
-            if legacy:
-                raw, mime = legacy
-                norm_mime = self._validate_image_bytes(raw, mime, name)
+            if not loaded_primary:
+                legacy = self._load_legacy_url_bytes(ch.get("reference_image_url") or "", name)
+                if legacy:
+                    raw, mime = legacy
+                    norm_mime = self._validate_image_bytes(raw, mime, name)
+                    refs.append(
+                        ReferenceImage(
+                            asset_id=ref_asset_id,
+                            label=name,
+                            role="character",
+                            mime_type=norm_mime,
+                            data=raw,
+                            storage_provider="local_storage",
+                        )
+                    )
+
+            # 2. Sprite Sheet (multi-angle, poses & expressions)
+            sprite_asset_id = ch.get("sprite_sheet_asset_id")
+            loaded_sprite = False
+            if sprite_asset_id:
+                try:
+                    refs.append(
+                        self.get_reference_by_asset_id(
+                            asset_id=sprite_asset_id,
+                            user_id=user_id,
+                            project_id=project_id,
+                            label=f"{name} - Sprite Sheet",
+                            role="character_sprite_sheet",
+                        )
+                    )
+                    loaded_sprite = True
+                except ReferenceMediaError:
+                    pass
+
+            if not loaded_sprite:
+                legacy_sprite = self._load_legacy_url_bytes(ch.get("sprite_sheet_image_url") or "", f"{name} Sprite Sheet")
+                if legacy_sprite:
+                    raw, mime = legacy_sprite
+                    norm_mime = self._validate_image_bytes(raw, mime, f"{name} Sprite Sheet")
+                    refs.append(
+                        ReferenceImage(
+                            asset_id=sprite_asset_id,
+                            label=f"{name} - Sprite Sheet",
+                            role="character_sprite_sheet",
+                            mime_type=norm_mime,
+                            data=raw,
+                            storage_provider="local_storage",
+                        )
+                    )
+        return refs
+
+    def get_project_character_references(
+        self,
+        *,
+        project_id: str,
+        user_id: str,
+    ) -> List[ReferenceImage]:
+        """Load project-level Image-to-Video character reference images (1-5) with assigned names."""
+        project = self.repo.get_project(project_id, user_id)
+        if not project:
+            raise ReferenceAccessDeniedError("Project not found or access denied.")
+
+        refs: List[ReferenceImage] = []
+        raw_items = project.get("character_references") or []
+        for idx, item in enumerate(raw_items):
+            if not isinstance(item, dict):
+                continue
+            name = (item.get("character_name") or "").strip() or f"Character {idx + 1}"
+            asset_id = item.get("asset_id")
+            loaded = False
+            if asset_id:
+                try:
+                    refs.append(
+                        self.get_reference_by_asset_id(
+                            asset_id=asset_id,
+                            user_id=user_id,
+                            project_id=project_id,
+                            label=name,
+                            role="character",
+                        )
+                    )
+                    loaded = True
+                except ReferenceMediaError:
+                    pass
+
+            if not loaded and item.get("image_url"):
+                legacy = self._load_legacy_url_bytes(item["image_url"], name)
+                if legacy:
+                    raw, mime = legacy
+                    norm_mime = self._validate_image_bytes(raw, mime, name)
+                    refs.append(
+                        ReferenceImage(
+                            asset_id=asset_id,
+                            label=name,
+                            role="character",
+                            mime_type=norm_mime,
+                            data=raw,
+                            storage_provider="local_storage",
+                        )
+                    )
+
+        # Backwards compatibility for legacy single-image projects
+        if not refs and project.get("source_image_asset_id"):
+            try:
                 refs.append(
-                    ReferenceImage(
-                        asset_id=ref_asset_id,
-                        label=name,
+                    self.get_reference_by_asset_id(
+                        asset_id=project["source_image_asset_id"],
+                        user_id=user_id,
+                        project_id=project_id,
+                        label=project.get("main_character_input") or "Character 1",
                         role="character",
-                        mime_type=norm_mime,
-                        data=raw,
-                        storage_provider="local_storage",
                     )
                 )
+            except ReferenceMediaError:
+                pass
         return refs
 
     def get_scene_references(
@@ -270,6 +373,62 @@ class ReferenceMediaService:
                 )
             )
         return refs
+
+    def select_character_reference_view(
+        self,
+        *,
+        project_id: str,
+        user_id: str,
+        character: Dict[str, Any],
+        camera_hint: str = "",
+    ) -> Optional[ReferenceImage]:
+        """
+        Choose the single most appropriate individual reference view for MiniMax I2V
+        based on scene camera/shot hints instead of sending the full 3x2 reference sheet.
+        """
+        hint = (camera_hint or "").lower()
+        if any(w in hint for w in ("close-up", "closeup", "close up", "portrait", "face", "emotion")):
+            preferred = ("face", "front", "three_quarter")
+        elif any(w in hint for w in ("rear", "from behind", "over-the-shoulder", "back view")):
+            preferred = ("back", "three_quarter_back", "side")
+        elif any(w in hint for w in ("profile", "side shot", "side view", "tracking")):
+            preferred = ("side", "three_quarter", "front")
+        elif any(w in hint for w in ("three-quarter", "3/4", "angled")):
+            preferred = ("three_quarter", "front", "side")
+        else:
+            preferred = ("front", "three_quarter", "face", "side")
+
+        views = character.get("reference_views") or {}
+        name = character.get("character_name") or "Character"
+        for vkey in preferred:
+            entry = views.get(vkey) if isinstance(views, dict) else None
+            aid = entry.get("asset_id") if isinstance(entry, dict) else None
+            if aid:
+                try:
+                    return self.get_reference_by_asset_id(
+                        asset_id=aid,
+                        user_id=user_id,
+                        project_id=project_id,
+                        label=f"{name} ({vkey})",
+                        role="character",
+                    )
+                except ReferenceMediaError:
+                    continue
+
+        # Fall back to the canonical portrait (never the composed 3x2 sheet)
+        ref_aid = character.get("reference_asset_id")
+        if ref_aid:
+            try:
+                return self.get_reference_by_asset_id(
+                    asset_id=ref_aid,
+                    user_id=user_id,
+                    project_id=project_id,
+                    label=f"{name} (portrait)",
+                    role="character",
+                )
+            except ReferenceMediaError:
+                pass
+        return None
 
 
 reference_media_service = ReferenceMediaService()

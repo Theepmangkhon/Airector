@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowRight, CheckCircle2, ImagePlus, RefreshCw, Sparkles } from 'lucide-react'
+import { ArrowRight, CheckCircle2, ImagePlus, RefreshCw, Sparkles, Upload, ZoomIn } from 'lucide-react'
 import { INITIAL_FILMS } from '../data/airectorData'
 import { useStudio } from '../context/StudioContext'
 import ActStoryboardCard from '../components/ActStoryboardCard'
 import ImageLightboxModal from '../components/ImageLightboxModal'
+import CharacterImagePreviewModal from '../components/CharacterImagePreviewModal'
 import { getActImageJob, getProjectActImages, requestActImage } from '../services/storyApi'
+
+const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const MAX_IMAGE_SIZE_BYTES = 25 * 1024 * 1024
 
 function inferMoodFromText(text, actNumber) {
   const lower = (text || '').toLowerCase()
@@ -108,7 +112,10 @@ export default function ApprovalPage() {
     approvalProjectId,
     actDraftsByProject,
     setActDraftsByProject,
+    characterRefsByProject,
+    setCharacterRefsByProject,
     launchProductionFromDraft,
+    openFeedback,
     t,
   } = useStudio()
 
@@ -116,6 +123,13 @@ export default function ApprovalPage() {
   const [castLocked, setCastLocked] = useState(true)
   const [regenerating, setRegenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState(null)
+  const [previewModal, setPreviewModal] = useState({
+    open: false,
+    imageUrl: null,
+    characterName: '',
+    imageType: '',
+  })
+  const [uploadingKey, setUploadingKey] = useState(null)
 
   const pollingTimersRef = useRef({})
   const isMountedRef = useRef(true)
@@ -265,18 +279,73 @@ export default function ApprovalPage() {
     }
   }, [approvalProjectId, pollJobStatus])
 
-  // Build Character Reference list from AI Character Designer
+  // Build Character Reference list from AI Character Designer (with persisted ref & sprite sheet)
   const castMembers = useMemo(() => {
-    return INITIAL_FILMS[0].cast.map((member, index) => ({
-      ...member,
-      description:
-        index === 0 && draftProject.mainCharacter
-          ? `${draftProject.mainCharacter}. ${member.description}`
-          : member.description,
-      referenceImageUrl:
-        index === 0 ? '/images/neon-rain-detective.png' : '/images/emerald-sky.png',
-    }))
-  }, [draftProject.mainCharacter])
+    const savedRefs = characterRefsByProject?.[approvalProjectId] || {}
+    return INITIAL_FILMS[0].cast.map((member, index) => {
+      const charSaved = savedRefs[member.name] || {}
+      return {
+        ...member,
+        description:
+          index === 0 && draftProject.mainCharacter
+            ? `${draftProject.mainCharacter}. ${member.description}`
+            : member.description,
+        referenceImageUrl:
+          charSaved.referenceImageUrl !== undefined
+            ? charSaved.referenceImageUrl
+            : index === 0
+            ? '/images/neon-rain-detective.png'
+            : '/images/emerald-sky.png',
+        spriteSheetImageUrl: charSaved.spriteSheetImageUrl || null,
+      }
+    })
+  }, [approvalProjectId, characterRefsByProject, draftProject.mainCharacter])
+
+  const handleUploadCharacterRef = (characterName, field, file) => {
+    if (!file) return
+    const key = `${characterName}:${field}`
+    if (uploadingKey === key) return
+
+    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+      openFeedback(
+        'Invalid File Format',
+        'Please upload a PNG, JPG, WEBP, or GIF image.',
+        'CHARACTER REFERENCE'
+      )
+      return
+    }
+    if (file.size > MAX_IMAGE_SIZE_BYTES) {
+      openFeedback(
+        'File Too Large',
+        'Image must be smaller than 25 MB.',
+        'CHARACTER REFERENCE'
+      )
+      return
+    }
+
+    setUploadingKey(key)
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCharacterRefsByProject((prev) => ({
+          ...prev,
+          [approvalProjectId]: {
+            ...(prev?.[approvalProjectId] || {}),
+            [characterName]: {
+              ...(prev?.[approvalProjectId]?.[characterName] || {}),
+              [field]: reader.result,
+            },
+          },
+        }))
+      }
+      setUploadingKey(null)
+    }
+    reader.onerror = () => {
+      openFeedback('Upload Failed', 'Unable to read the selected image file.', 'ERROR')
+      setUploadingKey(null)
+    }
+    reader.readAsDataURL(file)
+  }
 
   const handleRegenerate = () => {
     setRegenerating(true)
@@ -342,6 +411,7 @@ export default function ApprovalPage() {
             role: c.role,
             description: c.description,
             reference_image_url: c.referenceImageUrl,
+            sprite_sheet_image_url: c.spriteSheetImageUrl || null,
           })),
           previous_acts_context: previousContext,
         })
@@ -547,22 +617,16 @@ export default function ApprovalPage() {
             </button>
           </div>
 
-          <div className="mt-5 space-y-3.5">
-            {castMembers.map((member) => (
-              <div
-                key={member.name}
-                className="rounded-2xl border border-studio-border bg-studio-input/60 p-4 flex items-start gap-4"
-              >
-                <div className="w-[74px] h-[74px] rounded-xl border border-studio-border bg-studio-card overflow-hidden shrink-0">
-                  <img
-                    src={member.referenceImageUrl}
-                    alt={member.name}
-                    className="w-full h-full object-cover opacity-85"
-                  />
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
+          <div className="mt-5 space-y-4">
+            {castMembers.map((member) => {
+              const refBusy = uploadingKey === `${member.name}:referenceImageUrl`
+              const spriteBusy = uploadingKey === `${member.name}:spriteSheetImageUrl`
+              return (
+                <div
+                  key={member.name}
+                  className="rounded-2xl border border-studio-border bg-studio-input/60 p-4 space-y-3.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
                     <h3 className="text-sm font-bold text-studio-text">{member.name}</h3>
                     <span
                       className={`font-mono text-[10px] font-bold tracking-wider ${
@@ -573,12 +637,143 @@ export default function ApprovalPage() {
                     </span>
                   </div>
 
-                  <p className="mt-1.5 text-xs text-studio-muted leading-relaxed">
+                  <p className="text-xs text-studio-muted leading-relaxed">
                     {member.description}
                   </p>
+
+                  {/* Two Separate Reference Image Slots */}
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    {/* 1. Character Reference Image */}
+                    <div className="space-y-1.5">
+                      <span className="block text-[10px] font-semibold text-studio-muted uppercase tracking-wider">
+                        Character Reference Image
+                      </span>
+                      <div className="relative aspect-square rounded-xl border border-studio-border bg-studio-card overflow-hidden group">
+                        {member.referenceImageUrl ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewModal({
+                                open: true,
+                                imageUrl: member.referenceImageUrl,
+                                characterName: member.name,
+                                imageType: 'Character Reference Image',
+                              })
+                            }
+                            aria-label={`Preview ${member.name} Character Reference Image`}
+                            className="w-full h-full block cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-studio-orange"
+                          >
+                            <img
+                              src={member.referenceImageUrl}
+                              alt={`${member.name} Character Reference`}
+                              className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                            />
+                            <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-black/65 border border-white/15 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                              <ZoomIn className="w-3.5 h-3.5" />
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center text-center p-2 border-dashed border border-studio-borderStrong rounded-xl text-studio-subtle">
+                            <ImagePlus className="w-5 h-5 mb-1 opacity-70" />
+                            <span className="text-[10px]">No reference</span>
+                          </div>
+                        )}
+                      </div>
+                      <label
+                        className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-studio-border bg-studio-card hover:border-studio-orange text-[11px] font-medium text-studio-text cursor-pointer transition-colors ${
+                          refBusy ? 'opacity-50 pointer-events-none' : ''
+                        }`}
+                      >
+                        <Upload className="w-3 h-3" />
+                        {refBusy
+                          ? 'Uploading...'
+                          : member.referenceImageUrl
+                          ? 'Replace'
+                          : 'Upload'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          className="hidden"
+                          disabled={refBusy}
+                          onChange={(e) => {
+                            handleUploadCharacterRef(
+                              member.name,
+                              'referenceImageUrl',
+                              e.target.files?.[0]
+                            )
+                            e.target.value = ''
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    {/* 2. Sprite Sheet */}
+                    <div className="space-y-1.5">
+                      <span className="block text-[10px] font-semibold text-studio-muted uppercase tracking-wider">
+                        Sprite Sheet
+                      </span>
+                      <div className="relative aspect-square rounded-xl border border-studio-border bg-studio-card overflow-hidden group">
+                        {member.spriteSheetImageUrl ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewModal({
+                                open: true,
+                                imageUrl: member.spriteSheetImageUrl,
+                                characterName: member.name,
+                                imageType: 'Sprite Sheet',
+                              })
+                            }
+                            aria-label={`Preview ${member.name} Sprite Sheet`}
+                            className="w-full h-full block cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-studio-orange"
+                          >
+                            <img
+                              src={member.spriteSheetImageUrl}
+                              alt={`${member.name} Sprite Sheet`}
+                              className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                            />
+                            <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-black/65 border border-white/15 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                              <ZoomIn className="w-3.5 h-3.5" />
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center text-center p-2 border border-dashed border-studio-borderStrong rounded-xl text-studio-subtle">
+                            <ImagePlus className="w-5 h-5 mb-1 opacity-70" />
+                            <span className="text-[10px]">No sprite sheet</span>
+                          </div>
+                        )}
+                      </div>
+                      <label
+                        className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-studio-border bg-studio-card hover:border-studio-orange text-[11px] font-medium text-studio-text cursor-pointer transition-colors ${
+                          spriteBusy ? 'opacity-50 pointer-events-none' : ''
+                        }`}
+                      >
+                        <Upload className="w-3 h-3" />
+                        {spriteBusy
+                          ? 'Uploading...'
+                          : member.spriteSheetImageUrl
+                          ? 'Replace'
+                          : 'Upload'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          className="hidden"
+                          disabled={spriteBusy}
+                          onChange={(e) => {
+                            handleUploadCharacterRef(
+                              member.name,
+                              'spriteSheetImageUrl',
+                              e.target.files?.[0]
+                            )
+                            e.target.value = ''
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </div>
       </div>
@@ -593,6 +788,17 @@ export default function ApprovalPage() {
         onSelectIndex={setLightboxIndex}
         onRegenerate={handleGenerateActImage}
         t={t}
+      />
+
+      {/* Character Reference / Sprite Sheet Preview Modal */}
+      <CharacterImagePreviewModal
+        open={previewModal.open}
+        imageUrl={previewModal.imageUrl}
+        characterName={previewModal.characterName}
+        imageType={previewModal.imageType}
+        onClose={() =>
+          setPreviewModal({ open: false, imageUrl: null, characterName: '', imageType: '' })
+        }
       />
     </div>
   )

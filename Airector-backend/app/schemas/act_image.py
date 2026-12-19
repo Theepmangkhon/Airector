@@ -7,6 +7,7 @@ class CharacterReferenceInput(BaseModel):
     role: str = "LEAD"
     description: str = ""
     reference_image_url: Optional[str] = None
+    sprite_sheet_image_url: Optional[str] = None
 
 
 class ActIllustrationRequest(BaseModel):

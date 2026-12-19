@@ -28,22 +28,43 @@ class GeminiReferenceAdapter(ProviderReferenceAdapter):
 
     provider_name = "gemini"
     supports_reference_images = True
-    max_reference_images = 6
+    max_reference_images = 10
 
     def prepare_reference_payload(
         self,
         references: List[ReferenceImage],
+        include_labels: bool = False,
+        strict: bool = False,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        selected = (references or [])[: self.max_reference_images]
-        parts = [
-            types.Part.from_bytes(data=ref.data, mime_type=ref.mime_type)
-            for ref in selected
-        ]
+        all_refs = list(references or [])
+        selected = all_refs[: self.max_reference_images]
+        dropped = all_refs[self.max_reference_images :]
+        warning = None
+        if dropped:
+            dropped_names = ", ".join(r.label for r in dropped)
+            warning = (
+                f"Provider '{self.provider_name}' supports up to {self.max_reference_images} "
+                f"reference images. {len(dropped)} image(s) exceeded limit: {dropped_names}."
+            )
+            if strict:
+                raise ValueError(warning)
+
+        parts: List[Any] = []
+        for ref in selected:
+            if include_labels and ref.label:
+                role_label = ref.role.replace("_", " ").title()
+                parts.append(f"[Reference Image — {ref.label} ({role_label})]")
+            parts.append(types.Part.from_bytes(data=ref.data, mime_type=ref.mime_type))
+
         return {
             "provider": self.provider_name,
             "parts": parts,
-            "count": len(parts),
+            "count": len(selected),
+            "truncated_count": len(dropped),
+            "included_labels": [r.label for r in selected],
+            "dropped_labels": [r.label for r in dropped],
+            "warning": warning,
         }
 
 
@@ -60,9 +81,22 @@ class ZImageReferenceAdapter(ProviderReferenceAdapter):
     def prepare_reference_payload(
         self,
         references: List[ReferenceImage],
+        strict: bool = False,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        selected = (references or [])[: self.max_reference_images]
+        all_refs = list(references or [])
+        selected = all_refs[: self.max_reference_images]
+        dropped = all_refs[self.max_reference_images :]
+        warning = None
+        if dropped:
+            dropped_names = ", ".join(r.label for r in dropped)
+            warning = (
+                f"Provider '{self.provider_name}' supports up to {self.max_reference_images} "
+                f"reference images. {len(dropped)} image(s) exceeded limit: {dropped_names}."
+            )
+            if strict:
+                raise ValueError(warning)
+
         encoded_refs = []
         for ref in selected:
             b64 = base64.b64encode(ref.data).decode("ascii")
@@ -79,6 +113,10 @@ class ZImageReferenceAdapter(ProviderReferenceAdapter):
             "provider": self.provider_name,
             "reference_images": encoded_refs,
             "count": len(encoded_refs),
+            "truncated_count": len(dropped),
+            "included_labels": [r.label for r in selected],
+            "dropped_labels": [r.label for r in dropped],
+            "warning": warning,
         }
 
 
@@ -95,17 +133,34 @@ class MiniMaxReferenceAdapter(ProviderReferenceAdapter):
     def prepare_reference_payload(
         self,
         references: List[ReferenceImage],
+        strict: bool = False,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        if not references:
+        all_refs = list(references or [])
+        if not all_refs:
             return {
                 "provider": self.provider_name,
                 "first_frame_image": None,
                 "subject_reference": None,
                 "count": 0,
+                "truncated_count": 0,
+                "included_labels": [],
+                "dropped_labels": [],
+                "warning": None,
             }
 
-        primary = references[0]
+        primary = all_refs[0]
+        dropped = all_refs[1:]
+        warning = None
+        if dropped:
+            dropped_names = ", ".join(r.label for r in dropped)
+            warning = (
+                f"Provider '{self.provider_name}' supports only {self.max_reference_images} "
+                f"reference image. {len(dropped)} additional image(s) cannot be sent: {dropped_names}."
+            )
+            if strict:
+                raise ValueError(warning)
+
         b64 = base64.b64encode(primary.data).decode("ascii")
         data_uri = f"data:{primary.mime_type};base64,{b64}"
         return {
@@ -113,11 +168,15 @@ class MiniMaxReferenceAdapter(ProviderReferenceAdapter):
             "first_frame_image": data_uri,
             "subject_reference": [
                 {
-                    "type": "character" if primary.role == "character" else "image",
+                    "type": "character" if primary.role in ("character", "character_sprite_sheet") else "image",
                     "image": data_uri,
                 }
             ],
             "count": 1,
+            "truncated_count": len(dropped),
+            "included_labels": [primary.label],
+            "dropped_labels": [r.label for r in dropped],
+            "warning": warning,
         }
 
 

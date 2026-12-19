@@ -10,22 +10,45 @@ import {
   RefreshCw,
   Save,
   Sparkles,
+  User,
+  ZoomIn,
 } from 'lucide-react'
 import { useStudio } from '../context/StudioContext'
 import ActStoryboardCard from '../components/ActStoryboardCard'
 import ImageLightboxModal from '../components/ImageLightboxModal'
+import CharacterImagePreviewModal from '../components/CharacterImagePreviewModal'
 import WorkflowStepper from '../components/WorkflowStepper'
 import {
   approveStory,
   getActImageJob,
+  getGenerationJob,
   getProjectActImages,
   getProjectBundle,
+  regenerateCharacter,
+  regenerateCharacterImage,
+  regenerateCharacterReferenceView,
+  regenerateCharacterSpriteSheet,
   requestActImage,
+  resolveMediaUrl,
   retryGenerationJob,
   startCharacterGeneration,
   startStoryGeneration,
   updateStory,
 } from '../services/storyApi'
+
+const REFERENCE_VIEW_DEFS = [
+  { key: 'front', label: 'Front' },
+  { key: 'three_quarter', label: '3/4 Front' },
+  { key: 'side', label: 'Side' },
+  { key: 'back', label: 'Back' },
+  { key: 'three_quarter_back', label: '3/4 Back' },
+  { key: 'face', label: 'Face' },
+]
+
+function withCacheBust(url, versionKey) {
+  if (!url || !versionKey || url.includes('?')) return url
+  return `${url}?v=${encodeURIComponent(versionKey)}`
+}
 
 export default function ProjectStoryPage() {
   const { projectId } = useParams()
@@ -41,6 +64,14 @@ export default function ProjectStoryPage() {
   const [approving, setApproving] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState(null)
+  const [charJobBusy, setCharJobBusy] = useState({})
+  const [charJobError, setCharJobError] = useState({})
+  const [previewCharModal, setPreviewCharModal] = useState({
+    open: false,
+    imageUrl: null,
+    characterName: '',
+    imageType: '',
+  })
 
   const pollingTimersRef = useRef({})
   const mountedRef = useRef(true)
@@ -125,18 +156,146 @@ export default function ProjectStoryPage() {
     loadBundle()
   }, [loadBundle])
 
-  // Poll while story generation job is active
+  // Poll while story or character generation job is active
   const projectStatus = bundle?.project?.project_status
   useEffect(() => {
-    if (projectStatus !== 'GENERATING_STORY') return
+    if (projectStatus !== 'GENERATING_STORY' && projectStatus !== 'GENERATING_CHARACTERS') return
     const timer = setInterval(async () => {
       const latest = await loadBundle()
-      if (latest?.project?.project_status !== 'GENERATING_STORY') {
+      const nextStatus = latest?.project?.project_status
+      if (nextStatus !== 'GENERATING_STORY' && nextStatus !== 'GENERATING_CHARACTERS') {
         refreshProjects()
       }
     }, 1800)
     return () => clearInterval(timer)
   }, [projectStatus, loadBundle, refreshProjects])
+
+  const pollCharRegenJob = useCallback(
+    (charId, target, jobId) => {
+      const busyKey = `${charId}:${target}`
+      const tick = async () => {
+        if (!mountedRef.current) return
+        try {
+          const res = await getGenerationJob(jobId)
+          const job = res?.job
+          if (!job) return
+          const status = String(job.job_status || '').toUpperCase()
+          if (status === 'QUEUED' || status === 'PROCESSING') {
+            setCharJobBusy((prev) => ({
+              ...prev,
+              [busyKey]: job.event_message || 'Processing...',
+            }))
+            setTimeout(tick, 1400)
+          } else if (status === 'COMPLETED') {
+            setCharJobBusy((prev) => {
+              const next = { ...prev }
+              delete next[busyKey]
+              return next
+            })
+            setCharJobError((prev) => {
+              const next = { ...prev }
+              delete next[charId]
+              return next
+            })
+            await loadBundle()
+          } else {
+            setCharJobBusy((prev) => {
+              const next = { ...prev }
+              delete next[busyKey]
+              return next
+            })
+            const targetErrKey = String(target).startsWith('view:')
+              ? `${charId}:${target}`
+              : charId
+            setCharJobError((prev) => ({
+              ...prev,
+              [targetErrKey]: job.error_message || 'Regeneration failed.',
+            }))
+          }
+        } catch (err) {
+          setCharJobBusy((prev) => {
+            const next = { ...prev }
+            delete next[busyKey]
+            return next
+          })
+          setCharJobError((prev) => ({
+            ...prev,
+            [charId]: err.message || 'Unable to check job status.',
+          }))
+        }
+      }
+      setTimeout(tick, 900)
+    },
+    [loadBundle]
+  )
+
+  const handleRegenerateSingleCharAsset = async (charId, target) => {
+    const busyKey = `${charId}:${target}`
+    if (charJobBusy[busyKey]) return
+    setCharJobError((prev) => {
+      const next = { ...prev }
+      delete next[charId]
+      return next
+    })
+    setCharJobBusy((prev) => ({
+      ...prev,
+      [busyKey]:
+        target === 'sprite_sheet'
+          ? 'Generating Sprite Sheets...'
+          : target === 'both'
+          ? 'Regenerating Character...'
+          : 'Generating Character Images...',
+    }))
+    try {
+      const fn =
+        target === 'sprite_sheet'
+          ? regenerateCharacterSpriteSheet
+          : target === 'both'
+          ? regenerateCharacter
+          : regenerateCharacterImage
+      const res = await fn(projectId, charId)
+      if (res?.job?.job_id) {
+        pollCharRegenJob(charId, target, res.job.job_id)
+      }
+    } catch (err) {
+      setCharJobBusy((prev) => {
+        const next = { ...prev }
+        delete next[busyKey]
+        return next
+      })
+      setCharJobError((prev) => ({
+        ...prev,
+        [charId]: err.message || 'Regeneration failed.',
+      }))
+    }
+  }
+
+  const handleRegenerateSingleView = async (charId, viewKey) => {
+    const busyKey = `${charId}:view:${viewKey}`
+    if (charJobBusy[busyKey]) return
+    setCharJobError((prev) => {
+      const next = { ...prev }
+      delete next[busyKey]
+      return next
+    })
+    setCharJobBusy((prev) => ({ ...prev, [busyKey]: `Generating ${viewKey}...` }))
+    try {
+      const res = await regenerateCharacterReferenceView(projectId, charId, viewKey)
+      if (res?.job?.job_id) {
+        pollCharRegenJob(charId, `view:${viewKey}`, res.job.job_id)
+      }
+    } catch (err) {
+      setCharJobBusy((prev) => {
+        const next = { ...prev }
+        delete next[busyKey]
+        return next
+      })
+      setCharJobError((prev) => ({
+        ...prev,
+        [busyKey]: err.message || 'View regeneration failed.',
+      }))
+    }
+  }
 
   const pollActImageJob = useCallback((actIndex, jobId) => {
     if (pollingTimersRef.current[actIndex]) clearTimeout(pollingTimersRef.current[actIndex])
@@ -198,9 +357,18 @@ export default function ProjectStoryPage() {
         mood: act.mood || null,
         visual_style: project.visual_style || 'Cinematic Style',
         negative_prompt: project.negative_prompt || '',
-        characters: project.main_character_input
-          ? [{ name: 'Protagonist', role: 'LEAD', description: project.main_character_input }]
-          : [],
+        characters:
+          bundle?.characters?.length > 0
+            ? bundle.characters.map((c) => ({
+                name: c.character_name,
+                role: c.role || 'LEAD',
+                description: `${c.appearance || ''}. ${c.costume || ''}`.trim(),
+                reference_image_url: c.reference_image_url || null,
+                sprite_sheet_image_url: c.sprite_sheet_image_url || null,
+              }))
+            : project.main_character_input
+            ? [{ name: 'Protagonist', role: 'LEAD', description: project.main_character_input }]
+            : [],
         previous_acts_context: acts.slice(0, actIndex).map((p) => `${p.title}: ${p.text.slice(0, 120)}`),
       })
       pollActImageJob(actIndex, job.job_id)
@@ -418,18 +586,24 @@ export default function ProjectStoryPage() {
         hasScenes={scenes?.length > 0}
       />
 
-      {/* Generating State */}
-      {project.project_status === 'GENERATING_STORY' && (
+      {/* Real Backend Generation Status Banner (Story / Character Stages) */}
+      {(project.project_status === 'GENERATING_STORY' ||
+        project.project_status === 'GENERATING_CHARACTERS') && (
         <div className="studio-card p-10 text-center">
           <Loader2 className="w-10 h-10 text-studio-orange animate-spin mx-auto mb-4" />
           <h2 className="text-lg font-bold text-studio-text">
-            AI Story Director is crafting your plot...
+            {(() => {
+              const latest = (bundle?.jobs || [])[0]
+              if (latest?.event_message) return latest.event_message
+              return project.project_status === 'GENERATING_CHARACTERS'
+                ? 'Generating Characters...'
+                : 'Generating Story...'
+            })()}
           </h2>
-          <p className="text-xs text-studio-muted mt-1.5 max-w-[460px] mx-auto">
-            Using your dynamic configuration ({project.visual_style},{' '}
-            {project.target_duration_minutes} min, Plot Twist:{' '}
-            {project.plot_twist_enabled ? 'ON' : 'OFF'}). You can refresh or navigate away and
-            resume anytime from My Collection.
+          <p className="text-xs text-studio-muted mt-1.5 max-w-[520px] mx-auto">
+            Visual Style: <span className="text-studio-orange font-semibold">{project.visual_style}</span> ·{' '}
+            {project.target_duration_minutes} min · Plot Twist:{' '}
+            {project.plot_twist_enabled ? 'ON' : 'OFF'}. Status reflects the active backend AI job.
           </p>
         </div>
       )}
@@ -489,11 +663,143 @@ export default function ProjectStoryPage() {
             <div className="mt-3 flex flex-wrap gap-3 text-xs text-studio-muted">
               {story.genre?.length > 0 && <span>Genre: {story.genre.join(', ')}</span>}
               {story.theme && <span>· Theme: {story.theme}</span>}
+              {acts.length > 0 && <span>· Structure: {acts.length} chapters</span>}
+              {project.visual_style && <span>· Style: {project.visual_style}</span>}
               <span className="inline-flex items-center gap-1 text-studio-orange">
                 <Sparkles className="w-3 h-3" />
                 Version {story.version}
               </span>
             </div>
+          </div>
+
+          {/* Real AI-Generated Characters Section */}
+          <div className="studio-card p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-studio-border">
+              <div>
+                <h2 className="text-base font-bold text-studio-text">
+                  Characters ({characters?.length || 0})
+                </h2>
+                <p className="text-xs text-studio-muted mt-0.5">
+                  Canonical character master portraits and profiles stored in PostgreSQL &amp; MinIO for dynamic scene generation.
+                </p>
+              </div>
+              {characters?.length > 0 && (
+                <Link
+                  to={`/projects/${projectId}/characters`}
+                  className="studio-btn-secondary text-xs px-3.5 py-2"
+                >
+                  Open Full Character Editor
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              )}
+            </div>
+
+            {!characters || characters.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-studio-borderStrong bg-studio-input/50 p-6 text-center space-y-2">
+                <p className="text-xs text-studio-muted">
+                  No characters generated yet. Click <span className="text-studio-text font-semibold">Approve Story &amp; Design Characters</span> above to generate character profiles and master portraits using the <span className="text-studio-orange font-semibold">{project.visual_style}</span> style.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {characters.map((char) => {
+                  const refUrl = resolveMediaUrl(char.reference_image_url)
+                  const spriteUrl = resolveMediaUrl(char.sprite_sheet_image_url)
+                  const busyRef = Boolean(charJobBusy[`${char.character_id}:reference`])
+                  const busySprite = Boolean(charJobBusy[`${char.character_id}:sprite_sheet`])
+                  const busyBoth = Boolean(charJobBusy[`${char.character_id}:both`])
+                  return (
+                    <div
+                      key={char.character_id}
+                      className="rounded-2xl border border-studio-border bg-studio-input/60 p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-studio-text">{char.character_name}</h3>
+                          <p className="text-[11px] text-studio-muted mt-0.5 line-clamp-2">
+                            {char.personality}
+                          </p>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-md bg-studio-orange/15 border border-studio-orange/35 font-mono text-[10px] font-bold text-studio-orange shrink-0">
+                          {char.role}
+                        </span>
+                      </div>
+
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-28 shrink-0 space-y-1">
+                          <span className="block text-[9px] font-semibold uppercase tracking-wider text-studio-muted">
+                            Master Portrait
+                          </span>
+                          <div className="relative aspect-[3/4] rounded-xl border border-studio-border bg-studio-card overflow-hidden flex items-center justify-center group">
+                            {refUrl ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewCharModal({
+                                    open: true,
+                                    imageUrl: refUrl,
+                                    characterName: char.character_name,
+                                    imageType: 'Character Master Portrait',
+                                  })
+                                }
+                                className="w-full h-full block cursor-zoom-in"
+                              >
+                                <img
+                                  src={refUrl}
+                                  alt={`${char.character_name} Master Portrait`}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                />
+                                <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-md bg-black/65 border border-white/15 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                                  <ZoomIn className="w-3.5 h-3.5" />
+                                </span>
+                              </button>
+                            ) : (
+                              <div className="flex flex-col items-center text-studio-subtle text-[10px] text-center p-2">
+                                <User className="w-6 h-6 mb-1 opacity-70" />
+                                No portrait
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex-1 min-w-0 text-[11px] text-studio-muted space-y-1.5 pt-4">
+                          {char.appearance && (
+                            <p>
+                              <span className="text-studio-text font-semibold">Appearance:</span>{' '}
+                              {char.appearance}
+                            </p>
+                          )}
+                          {char.costume && (
+                            <p>
+                              <span className="text-studio-text font-semibold">Costume:</span>{' '}
+                              {char.costume}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          disabled={busyRef}
+                          onClick={() => handleRegenerateSingleCharAsset(char.character_id, 'reference')}
+                          className="studio-btn-secondary text-[10px] px-2.5 py-1.5 border-studio-orange/40"
+                        >
+                          <RefreshCw className={`w-3 h-3 text-studio-orange ${busyRef ? 'animate-spin' : ''}`} />
+                          {busyRef ? 'Generating Portrait...' : 'Regenerate Portrait'}
+                        </button>
+                      </div>
+
+                      {charJobError[char.character_id] && (
+                        <p className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
+                          {charJobError[char.character_id]}
+                        </p>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           <div className="space-y-5">
@@ -523,6 +829,16 @@ export default function ProjectStoryPage() {
         onSelectIndex={setLightboxIndex}
         onRegenerate={handleGenerateActImage}
         t={t}
+      />
+
+      <CharacterImagePreviewModal
+        open={previewCharModal.open}
+        imageUrl={previewCharModal.imageUrl}
+        characterName={previewCharModal.characterName}
+        imageType={previewCharModal.imageType}
+        onClose={() =>
+          setPreviewCharModal({ open: false, imageUrl: null, characterName: '', imageType: '' })
+        }
       />
     </div>
   )
